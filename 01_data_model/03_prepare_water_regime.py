@@ -2,8 +2,8 @@
 # ---------------------------------------------------------------------------
 # Prepare NWI water regime
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-19
-# Usage: Must be executed in a Python 3.12+ installation.
+# Last Updated: 2026-12-20
+# Usage: Must be executed in a Python 3.12+ installation. The GDAL memory caches in this script assume a system with 128 gb of RAM.
 # Description: "Prepare NWI water regime" extracts the water regime code as the last capitalized letter in the NWI 'ATTRIBUTE' field and converts the water regimes to a raster.
 # ---------------------------------------------------------------------------
 
@@ -22,6 +22,8 @@ from akutils import *
 
 # Configure GDAL
 gdal.UseExceptions()
+gdal.SetConfigOption('GDAL_CACHEMAX', '16384')    # 16 GB raster cache
+gdal.SetConfigOption('OGR_SQLITE_CACHE', '2048')  # 2 GB SQLite read cache
 
 #### SET UP DIRECTORIES, FILES, AND FIELDS
 ####____________________________________________________
@@ -33,15 +35,17 @@ root_folder = 'ACCS_Work'
 # Define folder structure
 project_folder = os.path.join(drive, root_folder, 'Projects/VegetationEcology/AKVEG_Map/Data')
 region_folder = os.path.join(project_folder, 'data_input/region_data')
-wetlands_folder = os.path.join(project_folder, 'data_input/surficial_wetlands')
 type_folder = os.path.join(project_folder, 'data_output/veg_types/rasters_final')
+ancillary_folder = os.path.join(project_folder, 'data_input/ancillary_data/processed')
+wetlands_folder = os.path.join(project_folder, 'data_input/surficial_wetlands')
 source_geopackage = os.path.join(wetlands_folder, 'source/AK_geopackage_wetlands.gpkg')
 
 # Define input files and fields
 area_input = os.path.join(region_folder, 'AlaskaYukon_CategoricalDomain_v2p1_10m_3338.tif')
 type_input = os.path.join(type_folder, 'types_10m_3338.tif')
 year_input = os.path.join(wetlands_folder, 'nwi_year_10m_3338.tif')
-wetlands_input = 'AK_Wetlands_3338'
+bioclim_input = os.path.join(ancillary_folder, 'AlaskaYukon_VegetationRegions_10m_3338.tif')
+wetlands_input = 'AK_Wetlands'
 regime_field = 'water_regime'
 
 # Define intermediate files
@@ -149,18 +153,18 @@ if not os.path.exists(regime_corrected):
     # Prepare raster data
     type_raster = rasterio.open(type_input)
     year_raster = rasterio.open(year_input)
+    bioclim_raster = rasterio.open(bioclim_input)
     regime_raster = rasterio.open(regime_intermediate)
 
     # Correct NWI water regime
     with rasterio.open(regime_corrected, 'w', **output_profile) as dst:
         # Find number of raster blocks
-        window_list = []
-        for block_index, window in area_raster.block_windows(1):
-            window_list.append(window)
+        window_list = [window for _, window in dst.block_windows(1)]
+        total_windows = len(window_list)
+        count, progress = 1, 0
+
         # Iterate processing through raster blocks
-        count = 1
-        progress = 0
-        for block_index, window in area_raster.block_windows(1):
+        for window in window_list:
 
             # Load area block
             area_block = area_raster.read(1, window=window, masked=False)
@@ -171,16 +175,24 @@ if not os.path.exists(regime_corrected):
             # Load raster blocks
             type_block = read_raster_block(type_raster, window_bounds)
             year_block = read_raster_block(year_raster, window_bounds)
+            bioclim_block = read_raster_block(bioclim_raster, window_bounds)
             regime_block = read_raster_block(regime_raster, window_bounds)
 
             # Set no data to zero
             raster_block = np.where(regime_block == nodata_value, 0, regime_block)
 
             # Remove mesic types
-            raster_block = np.where(np.isin(type_block, exclusion_types), 0, raster_block)
+            raster_block = np.where(
+                (raster_block != 0) & (np.isin(type_block, exclusion_types)),
+                nodata_value, raster_block)
 
             # Remove image years prior to 2000
-            raster_block = np.where(year_block < 2000, nodata_value, raster_block)
+            raster_block = np.where(
+                (year_block < 2000) & (bioclim_block != 8),
+                nodata_value, raster_block)
+
+            # Omit rare water regimes
+            raster_block = np.where(np.isin(raster_block, [7, 9, 10, 17]), nodata_value, raster_block)
 
             # Enforce study area boundary
             raster_block = np.where(area_block == 1, raster_block, nodata_value)
@@ -193,7 +205,7 @@ if not os.path.exists(regime_corrected):
     end_timing(start_time)
 
     # Close rasters
-    for raster in [area_raster, type_raster, year_raster, regime_raster]:
+    for raster in [area_raster, type_raster, year_raster, bioclim_raster, regime_raster]:
         raster.close()
 
 #### CONVERT NWI WATER REGIME TO COG

@@ -2,8 +2,8 @@
 # ---------------------------------------------------------------------------
 # Prepare NWI image year
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-19
-# Usage: Must be executed in a Python 3.12+ installation.
+# Last Updated: 2026-12-20
+# Usage: Must be executed in a Python 3.12+ installation. The GDAL memory caches in this script assume a system with 128 gb of RAM.
 # Description: "Prepare NWI image year" converts the image year field from the NWI Alaska metadata layer to a raster.
 # ---------------------------------------------------------------------------
 
@@ -19,6 +19,8 @@ from akutils import *
 
 # Configure GDAL
 gdal.UseExceptions()
+gdal.SetConfigOption('GDAL_CACHEMAX', '65536')    # 64 GB raster cache
+gdal.SetConfigOption('OGR_SQLITE_CACHE', '4096')  # 4 GB SQLite read cache
 
 #### SET UP DIRECTORIES, FILES, AND FIELDS
 ####____________________________________________________
@@ -35,7 +37,7 @@ source_geopackage = os.path.join(wetlands_folder, 'source/AK_geopackage_wetlands
 
 # Define input files
 area_input = os.path.join(region_folder, 'AlaskaYukon_CategoricalDomain_v2p1_10m_3338.tif')
-metadata_input = 'AK_Wetlands_Project_Metadata_3338'
+metadata_input = 'AK_Wetlands_Project_Metadata'
 year_field = 'IMAGE_YR'
 
 # Define intermediate files
@@ -104,3 +106,7 @@ start_time = time.time()
 cog_ds = gdal.Translate(year_output, year_intermediate, options=cog_options)
 cog_ds = None
 end_timing(start_time)
+
+# Remove intermediate datasets
+if os.path.exists(year_intermediate):
+    os.remove(year_intermediate)
