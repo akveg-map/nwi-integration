@@ -19,15 +19,17 @@ import pandas as pd
 import geopandas as gpd
 from osgeo import gdal
 import rasterio
+from rasterio.windows import Window
 from google.cloud import storage
 from akutils import *
 
 # Configure GDAL
 gdal.UseExceptions()
-gdal.SetCacheMax(536870912)  # 512 MB cache
+gdal.SetCacheMax(536870912)  # 512 MB raster cache
 
-# Define nodata value
+# Define execution parameters
 nodata_value = -32768
+tile_size_m = 10000
 
 #### SET UP DIRECTORIES, FILES, AND FIELDS
 ####____________________________________________________
@@ -47,6 +49,7 @@ drive = '/home'
 root_folder = 'twnawrocki'
 
 # Define folder structure
+project_folder = os.path.join(drive, root_folder, 'surficial_wetlands')
 wetlands_folder = os.path.join(project_folder, 'data_input/surficial_wetlands')
 vrt_folder = os.path.join(wetlands_folder, 'data_output/vrt_data')
 os.makedirs(vrt_folder, exist_ok=True)
@@ -67,7 +70,7 @@ output_parquet = os.path.join(wetlands_folder, output_name)
 predictor_env = ['coast', 'stream', 'river', 'wetness',
                  'elevation', 'exposure', 'heatload', 'position',
                  'aspect', 'relief', 'roughness', 'slope',
-                 'summer', 'january', 'precip']
+                 'summer', 'january', 'precip', 'valid']
 predictor_s1 = ['s1_1_vha', 's1_1_vhd', 's1_1_vva', 's1_1_vvd',
                 's1_2_vha', 's1_2_vhd', 's1_2_vva', 's1_2_vvd',
                 's1_3_vha', 's1_3_vhd', 's1_3_vva', 's1_3_vvd']
@@ -96,7 +99,11 @@ env_sources = {
     'aspect': '/vsigs/akveg-data/covariates_v20240711/RadiationAspect_10m_3338.tif',
     'relief': '/vsigs/akveg-data/covariates_v20240711/Relief_10m_3338.tif',
     'roughness': '/vsigs/akveg-data/covariates_v20240711/Roughness_10m_3338.tif',
-    'slope': '/vsigs/akveg-data/covariates_v20240711/Slope_10m_3338.tif'
+    'slope': '/vsigs/akveg-data/covariates_v20240711/Slope_10m_3338.tif',
+    'summer': '/vsigs/akveg-data/covariates_v20260118/SummerWarmth_2006_2015_10m_3338.tif',
+    'january': '/vsigs/akveg-data/covariates_v20260118/JanuaryMinimum_2006_2015_10m_3338.tif',
+    'precip': '/vsigs/akveg-data/covariates_v20260118/Precipitation_2006_2015_10m_3338.tif',
+    'valid': '/vsigs/akveg-data/validation_v20240729/AlaskaYukon_100_Tiles_3338.tif'
 }
 
 # Define raster paths for S1 and S2 tiles
@@ -132,7 +139,7 @@ if not os.path.exists(s2_median_vrt):
 #### LOAD AND SPATIALLY SORT SAMPLE POINTS
 ####____________________________________________________
 
-# Start timing for point loading and sorting
+# Start timing for point loading and spatial tiling
 print(f'Loading sample points from {points_geopackage}...')
 start_time = time.time()
 
@@ -146,16 +153,22 @@ sample_data = pd.DataFrame({
     'cent_y': sample_data['cent_y'].astype(np.float64)
 })
 
-# Spatially sort points by 10 km grid cell so remote COG tiles are cached and read once
-print('Spatially sorting sample points...')
-sample_data['_tile_x'] = (sample_data['cent_x'] // 10000).astype(np.int32)
-sample_data['_tile_y'] = (sample_data['cent_y'] // 10000).astype(np.int32)
-sample_data = sample_data.sort_values(['_tile_y', '_tile_x']).drop(columns=['_tile_x', '_tile_y']).reset_index(drop=True)
+# Assign 10 km spatial tile IDs and sort points so each tile is contiguous
+print('Spatially sorting sample points into 10 km tiles...')
+sample_data['_tile_x'] = (sample_data['cent_x'] // tile_size_m).astype(np.int32)
+sample_data['_tile_y'] = (sample_data['cent_y'] // tile_size_m).astype(np.int32)
+sample_data = sample_data.sort_values(['_tile_y', '_tile_x']).reset_index(drop=True)
 
-# Build coordinate list for rasterio.sample()
-coords = list(zip(sample_data['cent_x'].to_numpy(), sample_data['cent_y'].to_numpy()))
-n_points = len(coords)
-print(f'Loaded and spatially sorted {n_points:,} points.')
+# Pre-compute contiguous (start, end) index slices for each 10 km tile
+tile_groups = sample_data.groupby(['_tile_y', '_tile_x'], sort=False).indices
+tile_slices = [(int(idx_arr[0]), int(idx_arr[-1]) + 1) for idx_arr in tile_groups.values()]
+sample_data = sample_data.drop(columns=['_tile_x', '_tile_y'])
+
+# Extract 1D coordinate arrays for fast vectorized row/col lookup
+xs = sample_data['cent_x'].to_numpy()
+ys = sample_data['cent_y'].to_numpy()
+n_points = len(xs)
+print(f'Loaded {n_points:,} points across {len(tile_slices):,} 10 km tiles.')
 end_timing(start_time)
 
 #### EXTRACT SINGLE-BAND ENVIRONMENTAL COVARIATES
@@ -168,11 +181,27 @@ start_time = time.time()
 # Initialize dictionary to hold extracted 1D numpy arrays
 extracted = {}
 
-# Extract each environmental covariate raster value to sample points
+# Extract each environmental covariate raster using 10 km windowed reads
 for name in predictor_env:
+    t0 = time.time()
+    vals = np.full(n_points, nodata_value, dtype=np.int16)
+
+    # Read tight bounding window for each 10 km tile and index points in NumPy
     with rasterio.open(env_sources[name]) as src:
-        vals = np.fromiter((v[0] for v in src.sample(coords, indexes=1)), dtype=np.int16, count=n_points)
+        transform = src.transform
+        for start, end in tile_slices:
+            rows, cols = rasterio.transform.rowcol(transform, xs[start:end], ys[start:end])
+            rows = np.asarray(rows, dtype=np.int64)
+            cols = np.asarray(cols, dtype=np.int64)
+            r_min, r_max = int(rows.min()), int(rows.max())
+            c_min, c_max = int(cols.min()), int(cols.max())
+
+            win = Window(c_min, r_min, c_max - c_min + 1, r_max - r_min + 1)
+            block = src.read(1, window=win, boundless=True, fill_value=nodata_value)
+            vals[start:end] = block[rows - r_min, cols - c_min].astype(np.int16)
+
     extracted[name] = vals
+    print(f'  {name} ({time.time() - t0:.1f}s)')
 end_timing(start_time)
 
 #### EXTRACT SENTINEL-1 COVARIATES
@@ -206,13 +235,25 @@ with rasterio.open(s1_paths[0]) as s1_meta:
 s1_band_indices = [i for i, b in enumerate(s1_descriptions, start=1) if b]
 s1_band_names = [s1_translation.get(b, b) for b in s1_descriptions if b]
 
-# Sample all Sentinel-1 bands at point coordinates
-with rasterio.open(s1_seasonal_vrt) as s1_src:
-    s1_arr = np.vstack(list(s1_src.sample(coords, indexes=s1_band_indices))).astype(np.int16)
+# Pre-allocate 1D arrays for each Sentinel-1 band
+s1_stack = {name: np.full(n_points, nodata_value, dtype=np.int16) for name in s1_band_names}
 
-# Split sampled Sentinel-1 array into a dictionary of 1D arrays by band name
-s1_stack = {name: s1_arr[:, idx] for idx, name in enumerate(s1_band_names)}
-del s1_arr
+# Extract all Sentinel-1 bands per 10 km tile window
+with rasterio.open(s1_seasonal_vrt) as s1_src:
+    transform = s1_src.transform
+    for start, end in tile_slices:
+        rows, cols = rasterio.transform.rowcol(transform, xs[start:end], ys[start:end])
+        rows = np.asarray(rows, dtype=np.int64)
+        cols = np.asarray(cols, dtype=np.int64)
+        r_min, r_max = int(rows.min()), int(rows.max())
+        c_min, c_max = int(cols.min()), int(cols.max())
+
+        win = Window(c_min, r_min, c_max - c_min + 1, r_max - r_min + 1)
+        block = s1_src.read(s1_band_indices, window=win, boundless=True, fill_value=nodata_value)
+        local_r, local_c = rows - r_min, cols - c_min
+
+        for b_idx, name in enumerate(s1_band_names):
+            s1_stack[name][start:end] = block[b_idx, local_r, local_c].astype(np.int16)
 
 # Cross-fill ascending and descending nodata values
 for season in ['1', '2', '3']:
@@ -262,13 +303,25 @@ with rasterio.open(s2_median_paths[0]) as s2_med_meta:
 s2_med_indices = [i for i, b in enumerate(s2_backup_descriptions, start=1) if b]
 s2_med_names = [s2_median_translation.get(b, b) for b in s2_backup_descriptions if b]
 
-# Sample all Sentinel-2 median bands at point coordinates
-with rasterio.open(s2_median_vrt) as s2_med_src:
-    s2_med_arr = np.vstack(list(s2_med_src.sample(coords, indexes=s2_med_indices))).astype(np.int16)
+# Pre-allocate 1D arrays for each Sentinel-2 median backup band
+s2_backup_stack = {name: np.full(n_points, nodata_value, dtype=np.int16) for name in s2_med_names}
 
-# Split sampled Sentinel-2 median array into a dictionary of 1D arrays
-s2_backup_stack = {name: s2_med_arr[:, idx] for idx, name in enumerate(s2_med_names)}
-del s2_med_arr
+# Extract all Sentinel-2 median backup bands per 10 km tile window
+with rasterio.open(s2_median_vrt) as s2_med_src:
+    transform = s2_med_src.transform
+    for start, end in tile_slices:
+        rows, cols = rasterio.transform.rowcol(transform, xs[start:end], ys[start:end])
+        rows = np.asarray(rows, dtype=np.int64)
+        cols = np.asarray(cols, dtype=np.int64)
+        r_min, r_max = int(rows.min()), int(rows.max())
+        c_min, c_max = int(cols.min()), int(cols.max())
+
+        win = Window(c_min, r_min, c_max - c_min + 1, r_max - r_min + 1)
+        block = s2_med_src.read(s2_med_indices, window=win, boundless=True, fill_value=nodata_value)
+        local_r, local_c = rows - r_min, cols - c_min
+
+        for b_idx, name in enumerate(s2_med_names):
+            s2_backup_stack[name][start:end] = block[b_idx, local_r, local_c].astype(np.int16)
 end_timing(start_time)
 
 # Start timing for Sentinel-2 seasonal extraction
@@ -297,13 +350,25 @@ for i, band in enumerate(s2_seasonal_descriptions, start=1):
 s2_seas_names = list(s2_map.keys())
 s2_seas_indices = [s2_map[name] for name in s2_seas_names]
 
-# Sample all Sentinel-2 seasonal bands at point coordinates
-with rasterio.open(s2_seasonal_vrt) as s2_seas_src:
-    s2_seas_arr = np.vstack(list(s2_seas_src.sample(coords, indexes=s2_seas_indices))).astype(np.int16)
+# Pre-allocate 1D arrays for each Sentinel-2 seasonal band
+s2_seas_raw = {name: np.full(n_points, nodata_value, dtype=np.int16) for name in s2_seas_names}
 
-# Split sampled Sentinel-2 seasonal array into a dictionary of 1D arrays
-s2_seas_raw = {name: s2_seas_arr[:, idx] for idx, name in enumerate(s2_seas_names)}
-del s2_seas_arr
+# Extract all Sentinel-2 seasonal bands per 10 km tile window
+with rasterio.open(s2_seasonal_vrt) as s2_seas_src:
+    transform = s2_seas_src.transform
+    for start, end in tile_slices:
+        rows, cols = rasterio.transform.rowcol(transform, xs[start:end], ys[start:end])
+        rows = np.asarray(rows, dtype=np.int64)
+        cols = np.asarray(cols, dtype=np.int64)
+        r_min, r_max = int(rows.min()), int(rows.max())
+        c_min, c_max = int(cols.min()), int(cols.max())
+
+        win = Window(c_min, r_min, c_max - c_min + 1, r_max - r_min + 1)
+        block = s2_seas_src.read(s2_seas_indices, window=win, boundless=True, fill_value=nodata_value)
+        local_r, local_c = rows - r_min, cols - c_min
+
+        for b_idx, name in enumerate(s2_seas_names):
+            s2_seas_raw[name][start:end] = block[b_idx, local_r, local_c].astype(np.int16)
 
 # Fill seasonal nodata with growing-season median and compute spectral indices
 print('Filling S2 gaps and computing spectral indices...')
