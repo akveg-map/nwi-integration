@@ -35,7 +35,7 @@ project_folder = os.path.join(drive, root_folder, 'Projects/VegetationEcology/AK
 region_folder = os.path.join(project_folder, 'data_input/region_data')
 wetlands_folder = os.path.join(project_folder, 'data_input/surficial_wetlands')
 type_folder = os.path.join(project_folder, 'data_output/veg_types/rasters_final')
-source_geodatabase = os.path.join(wetlands_folder, 'source/AK_geodatabase_wetlands.gpkg')
+source_geopackage = os.path.join(wetlands_folder, 'source/AK_geopackage_wetlands.gpkg')
 
 # Define input files and fields
 area_input = os.path.join(region_folder, 'AlaskaYukon_CategoricalDomain_v2p1_10m_3338.tif')
@@ -122,7 +122,7 @@ if not os.path.exists(regime_intermediate):
     )
 
     # Convert NWI water regime to raster directly from the GDB
-    raster_ds = gdal.Rasterize(regime_intermediate, source_geodatabase, options=rasterize_options)
+    raster_ds = gdal.Rasterize(regime_intermediate, source_geopackage, options=rasterize_options)
     raster_ds = None
     end_timing(start_time)
 

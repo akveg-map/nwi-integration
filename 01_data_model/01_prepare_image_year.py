@@ -31,7 +31,7 @@ root_folder = 'ACCS_Work'
 project_folder = os.path.join(drive, root_folder, 'Projects/VegetationEcology/AKVEG_Map/data')
 region_folder = os.path.join(project_folder, 'data_input/region_data')
 wetlands_folder = os.path.join(project_folder, 'data_input/surficial_wetlands')
-source_geodatabase = os.path.join(wetlands_folder, 'source/AK_geodatabase_wetlands.gpkg')
+source_geopackage = os.path.join(wetlands_folder, 'source/AK_geopackage_wetlands.gpkg')
 
 # Define input files
 area_input = os.path.join(region_folder, 'AlaskaYukon_CategoricalDomain_v2p1_10m_3338.tif')
@@ -77,7 +77,7 @@ rasterize_options = gdal.RasterizeOptions(
 if not os.path.exists(year_intermediate):
     print('Converting NWI year to raster...')
     start_time = time.time()
-    raster_ds = gdal.Rasterize(year_intermediate, source_geodatabase, options=rasterize_options)
+    raster_ds = gdal.Rasterize(year_intermediate, source_geopackage, options=rasterize_options)
     raster_ds = None
     end_timing(start_time)
 
