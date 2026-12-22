@@ -18,12 +18,15 @@ osr.UseExceptions()
 #### SET UP DIRECTORIES AND FILES
 ####____________________________________________________
 
-drive = 'C:/'
-root_folder = 'ACCS_Work'
+# Set root directory
+drive = '/home'
+root_folder = 'twnawrocki'
 
-project_folder = os.path.join(drive, root_folder, 'Projects/VegetationEcology/AKVEG_Map/Data')
-wetlands_folder = os.path.join(project_folder, 'data_input/surficial_wetlands')
-source_geopackage = os.path.join(wetlands_folder, 'source/AK_geopackage_wetlands.gpkg')
+# Define folder structure
+source_folder = os.path.join(drive, root_folder, 'data_input/source_data')
+
+# Define input files
+source_geopackage = os.path.join(source_folder, 'AK_geopackage_wetlands.gpkg')
 
 #### ASSIGN OFFICIAL EPSG:3338 DEFINITIONS
 ####____________________________________________________

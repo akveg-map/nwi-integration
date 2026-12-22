@@ -23,22 +23,32 @@ import numpy as np
 import pandas as pd
 import geopandas as gpd
 import rasterio
+from google.cloud import storage
 from akutils import *
+
+# Initialize GCS client
+storage_client = storage.Client()
 
 #### SET UP DIRECTORIES, FILES, AND FIELDS
 ####____________________________________________________
 
+# Define GCS base name
+gcs_base = 'gs://akveg-data/wetlands_v2p1'
+
+# Define final GCS path for the output
+final_gcs_output = f'{gcs_base}/sample_data/water_regime_training_3338.gpkg'
+
 # Set root directory
-drive = 'C:/'
-root_folder = 'ACCS_Work'
+drive = '/home'
+root_folder = 'twnawrocki'
 
 # Define folder structure
-project_folder = os.path.join(drive, root_folder, 'Projects/VegetationEcology/AKVEG_Map/Data')
-wetlands_folder = os.path.join(project_folder, 'data_input/surficial_wetlands')
-output_geopackage = os.path.join(wetlands_folder, 'water_regime_training_3338.gpkg')
+source_folder = os.path.join(drive, root_folder, 'data_input/source_data')
+sample_folder = os.path.join(drive, root_folder, 'data_input/sample_data')
+sample_geopackage = os.path.join(sample_folder, 'water_regime_training_3338.gpkg')
 
 # Define input files
-regime_input = os.path.join(wetlands_folder, 'water_regime_10m_3338.tif')
+regime_input = os.path.join(source_folder, 'water_regime_10m_3338.tif')
 attribute_input = regime_input + '.vat.dbf'
 if not os.path.exists(attribute_input):
     raise FileNotFoundError(f'Raster attribute table not found: {attribute_input}')
@@ -47,10 +57,10 @@ if not os.path.exists(attribute_input):
 output_layer = 'water_regime_training_3338'
 
 # Delete output layer if it already exists
-if os.path.exists(output_geopackage):
+if os.path.exists(sample_geopackage):
     try:
-        if output_layer in fiona.listlayers(output_geopackage):
-            fiona.remove(output_geopackage, layer=output_layer)
+        if output_layer in fiona.listlayers(sample_geopackage):
+            fiona.remove(sample_geopackage, layer=output_layer)
     except Exception:
         pass
 
@@ -117,7 +127,7 @@ with rasterio.open(regime_input) as src:
         row_off = window.row_off
         col_off = window.col_off
 
-        #
+        # Sample raster value
         for val in np.unique(regime_block):
             val = int(val)
             if val == nodata_value or val not in sample_probs:
@@ -218,10 +228,16 @@ sample_data = gpd.GeoDataFrame(
 print(f'Exporting {len(sample_data):,} points to layer {output_layer}...')
 start_time = time.time()
 sample_data.to_file(
-    output_geopackage,
+    sample_geopackage,
     layer=output_layer,
     driver='GPKG',
     engine='pyogrio',
     use_arrow=True
 )
+end_timing(start_time)
+
+# Upload sample data to GCS
+print('Uploading sample data to Google Cloud...')
+start_time = time.time()
+upload_to_gcs(sample_geopackage, final_gcs_output, storage_client)
 end_timing(start_time)

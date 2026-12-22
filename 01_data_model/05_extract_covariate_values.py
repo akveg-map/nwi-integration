@@ -42,21 +42,21 @@ gcs_base = 'gs://akveg-data'
 
 # Define final GCS path for the output
 output_name = 'water_regime_covariates_3338.parquet'
-final_gcs_output = f'{gcs_base}/foliar_cover_v2p1/surficial_wetlands/{output_name}'
+final_gcs_output = f'{gcs_base}/wetlands_v2p1/sample_data/{output_name}'
 
 # Set root directory
 drive = '/home'
 root_folder = 'twnawrocki'
 
 # Define folder structure
-project_folder = os.path.join(drive, root_folder, 'surficial_wetlands')
-wetlands_folder = os.path.join(project_folder, 'data_input/surficial_wetlands')
-vrt_folder = os.path.join(wetlands_folder, 'data_output/vrt_data')
-os.makedirs(vrt_folder, exist_ok=True)
+region_geopackage = os.path.join(drive, root_folder, 'data_input/region_data/region_data_3338.gpkg')
+sample_folder = os.path.join(drive, root_folder, 'data_input/sample_data')
+sample_geopackage = os.path.join(sample_folder, 'water_regime_training_3338.gpkg')
+vrt_folder = os.path.join(drive, root_folder, 'data_output/vrt_data')
 
 # Define input files
-points_geopackage = os.path.join(wetlands_folder, 'water_regime_training_3338.gpkg')
-points_layer = 'water_regime_training_3338'
+validation_layer = 'tiles_100_v2p1_3338'
+sample_layer = 'water_regime_training_3338'
 
 # Define intermediate VRT files
 s1_seasonal_vrt = os.path.join(vrt_folder, 's1_seasonal.vrt')
@@ -64,13 +64,13 @@ s2_seasonal_vrt = os.path.join(vrt_folder, 's2_seasonal.vrt')
 s2_median_vrt = os.path.join(vrt_folder, 's2_median.vrt')
 
 # Define output file
-output_parquet = os.path.join(wetlands_folder, output_name)
+sample_output = os.path.join(sample_folder, output_name)
 
 # Define covariate sets
 predictor_env = ['coast', 'stream', 'river', 'wetness',
                  'elevation', 'exposure', 'heatload', 'position',
                  'aspect', 'relief', 'roughness', 'slope',
-                 'summer', 'january', 'precip', 'valid']
+                 'summer', 'january', 'precip']
 predictor_s1 = ['s1_1_vha', 's1_1_vhd', 's1_1_vva', 's1_1_vvd',
                 's1_2_vha', 's1_2_vhd', 's1_2_vva', 's1_2_vvd',
                 's1_3_vha', 's1_3_vhd', 's1_3_vva', 's1_3_vvd']
@@ -102,8 +102,7 @@ env_sources = {
     'slope': '/vsigs/akveg-data/covariates_v20240711/Slope_10m_3338.tif',
     'summer': '/vsigs/akveg-data/covariates_v20260118/SummerWarmth_2006_2015_10m_3338.tif',
     'january': '/vsigs/akveg-data/covariates_v20260118/JanuaryMinimum_2006_2015_10m_3338.tif',
-    'precip': '/vsigs/akveg-data/covariates_v20260118/Precipitation_2006_2015_10m_3338.tif',
-    'valid': '/vsigs/akveg-data/validation_v20240729/AlaskaYukon_100_Tiles_3338.tif'
+    'precip': '/vsigs/akveg-data/covariates_v20260118/Precipitation_2006_2015_10m_3338.tif'
 }
 
 # Define raster paths for S1 and S2 tiles
@@ -136,22 +135,41 @@ if not os.path.exists(s2_median_vrt):
     vrt_ds = None
     end_timing(start_time)
 
-#### LOAD AND SPATIALLY SORT SAMPLE POINTS
+#### LOAD, SPATIALLY JOIN VALIDATION GRID, AND SORT SAMPLE POINTS
 ####____________________________________________________
 
-# Start timing for point loading and spatial tiling
-print(f'Loading sample points from {points_geopackage}...')
+# Start timing for point loading, validation join, and spatial tiling
+print(f'Loading sample points from {sample_geopackage}...')
 start_time = time.time()
 
-# Read sample point data
-sample_data = gpd.read_file(points_geopackage, layer=points_layer, engine='pyogrio', use_arrow=True)
+# Read sample point data and 100 km validation grid layer
+sample_data = gpd.read_file(sample_geopackage, layer=sample_layer, engine='pyogrio', use_arrow=True)
+validation_grid = gpd.read_file(
+    region_geopackage,
+    layer=validation_layer,
+    columns=['grid_code'],
+    engine='pyogrio',
+    use_arrow=True
+).rename(columns={'grid_code': 'valid_code'})
 
-# Drop geometry field and cast coordinate/target columns
+# Spatially join sample points to 100 km validation grid and drop any boundary duplicates
+print('Joining sample points to 100 km validation grid...')
+sample_data = gpd.sjoin(sample_data, validation_grid, how='inner', predicate='intersects')
+sample_data = sample_data[~sample_data.index.duplicated(keep='first')].reset_index(drop=True)
+del validation_grid
+
+# Assign a unique 1-based integer ID per valid_code for StratifiedGroupKFold
+valid_ids, _ = pd.factorize(sample_data['valid_code'], sort=True)
+
+# Drop geometry field and cast coordinate, target, and validation columns
 sample_data = pd.DataFrame({
     'water_regime': sample_data['water_regime'].astype(np.int16),
+    'valid_code': sample_data['valid_code'].astype(str),
+    'valid': (valid_ids + 1).astype(np.int16),
     'cent_x': sample_data['cent_x'].astype(np.float64),
     'cent_y': sample_data['cent_y'].astype(np.float64)
 })
+del valid_ids
 
 # Assign 10 km spatial tile IDs and sort points so each tile is contiguous
 print('Spatially sorting sample points into 10 km tiles...')
@@ -168,7 +186,7 @@ sample_data = sample_data.drop(columns=['_tile_x', '_tile_y'])
 xs = sample_data['cent_x'].to_numpy()
 ys = sample_data['cent_y'].to_numpy()
 n_points = len(xs)
-print(f'Loaded {n_points:,} points across {len(tile_slices):,} 10 km tiles.')
+print(f'Loaded {n_points:,} points across {len(tile_slices):,} 10 km tiles and {sample_data["valid"].nunique():,} validation blocks.')
 end_timing(start_time)
 
 #### EXTRACT SINGLE-BAND ENVIRONMENTAL COVARIATES
@@ -183,7 +201,6 @@ extracted = {}
 
 # Extract each environmental covariate raster using 10 km windowed reads
 for name in predictor_env:
-    t0 = time.time()
     vals = np.full(n_points, nodata_value, dtype=np.int16)
 
     # Read tight bounding window for each 10 km tile and index points in NumPy
@@ -201,7 +218,6 @@ for name in predictor_env:
             vals[start:end] = block[rows - r_min, cols - c_min].astype(np.int16)
 
     extracted[name] = vals
-    print(f'  {name} ({time.time() - t0:.1f}s)')
 end_timing(start_time)
 
 #### EXTRACT SENTINEL-1 COVARIATES
@@ -423,6 +439,12 @@ export_data = export_data.loc[valid_mask].reset_index(drop=True)
 print(f'Retained {len(export_data):,} / {n_points:,} points ({dropped:,} dropped due to nodata).')
 
 # Export to Parquet using pyarrow
-export_data.to_parquet(output_parquet, engine='pyarrow', compression='snappy', index=False)
+export_data.to_parquet(sample_output, engine='pyarrow', compression='snappy', index=False)
 end_timing(start_time)
-print(f'Completed: {output_parquet}')
+print(f'Completed: {sample_output}')
+
+# Upload Parquet file to Google Cloud Storage
+print('Uploading covariate parquet to Google Cloud...')
+start_time = time.time()
+upload_to_gcs(sample_output, final_gcs_output, storage_client)
+end_timing(start_time)

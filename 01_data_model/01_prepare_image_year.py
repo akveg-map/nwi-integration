@@ -3,7 +3,7 @@
 # Prepare NWI image year
 # Author: Timm Nawrocki
 # Last Updated: 2026-12-20
-# Usage: Must be executed in a Python 3.12+ installation. The GDAL memory caches in this script assume a system with 128 gb of RAM.
+# Usage: Must be executed in a Python 3.12+ installation.
 # Description: "Prepare NWI image year" converts the image year field from the NWI Alaska metadata layer to a raster.
 # ---------------------------------------------------------------------------
 
@@ -13,38 +13,47 @@ nodata_value = -32768
 # Import packages
 import os
 import time
-import rasterio
 from osgeo import gdal
+from google.cloud import storage
 from akutils import *
+
+# Initialize GCS client
+storage_client = storage.Client()
 
 # Configure GDAL
 gdal.UseExceptions()
-gdal.SetConfigOption('GDAL_CACHEMAX', '65536')    # 64 GB raster cache
-gdal.SetConfigOption('OGR_SQLITE_CACHE', '4096')  # 4 GB SQLite read cache
+gdal.SetConfigOption('GDAL_CACHEMAX', '2048')    # 2 GB raster cache
+gdal.SetConfigOption('OGR_SQLITE_CACHE', '512')  # 512 MB SQLite read cache
 
 #### SET UP DIRECTORIES, FILES, AND FIELDS
 ####____________________________________________________
 
+# Define GCS base name
+gcs_base = 'gs://akveg-data/wetlands_v2p1'
+
+# Define final GCS path for the output
+output_name = 'nwi_year_10m_3338.tif'
+final_gcs_output = f'{gcs_base}/source_data/{output_name}'
+
 # Set root directory
-drive = 'C:/'
-root_folder = 'ACCS_Work'
+drive = '/home'
+root_folder = 'twnawrocki'
 
 # Define folder structure
-project_folder = os.path.join(drive, root_folder, 'Projects/VegetationEcology/AKVEG_Map/data')
-region_folder = os.path.join(project_folder, 'data_input/region_data')
-wetlands_folder = os.path.join(project_folder, 'data_input/surficial_wetlands')
-source_geopackage = os.path.join(wetlands_folder, 'source/AK_geopackage_wetlands.gpkg')
+region_folder = os.path.join(drive, root_folder, 'data_input/region_data')
+source_folder = os.path.join(drive, root_folder, 'data_input/source_data')
+source_geopackage = os.path.join(source_folder, 'AK_geopackage_wetlands.gpkg')
 
 # Define input files
-area_input = os.path.join(region_folder, 'AlaskaYukon_CategoricalDomain_v2p1_10m_3338.tif')
+area_input = os.path.join(region_folder, 'alaska_domain_v2p1_10m_3338.tif')
 metadata_input = 'AK_Wetlands_Project_Metadata'
 year_field = 'IMAGE_YR'
 
 # Define intermediate files
-year_intermediate = os.path.join(wetlands_folder, 'nwi_year_int_10m_3338.tif')
+year_intermediate = os.path.join(source_folder, 'nwi_year_int_10m_3338.tif')
 
 # Define output files
-year_output = os.path.join(wetlands_folder, 'nwi_year_10m_3338.tif')
+year_output = os.path.join(source_folder, output_name)
 
 #### CONVERT NWI YEAR TO RASTER
 ####____________________________________________________
@@ -71,7 +80,7 @@ rasterize_options = gdal.RasterizeOptions(
     yRes=10,
     attribute=year_field,
     noData=nodata_value,
-    initValues=nodata_value,
+    initValues=[nodata_value],
     allTouched=False
 )
 
@@ -110,3 +119,9 @@ end_timing(start_time)
 # Remove intermediate datasets
 if os.path.exists(year_intermediate):
     os.remove(year_intermediate)
+
+# Upload post-processed raster to GCS
+print('Uploading cloud-optimized geotiff to Google Cloud...')
+start_time = time.time()
+upload_to_gcs(year_output, final_gcs_output, storage_client)
+end_timing(start_time)

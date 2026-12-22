@@ -3,7 +3,7 @@
 # Prepare NWI water regime
 # Author: Timm Nawrocki
 # Last Updated: 2026-12-20
-# Usage: Must be executed in a Python 3.12+ installation. The GDAL memory caches in this script assume a system with 128 gb of RAM.
+# Usage: Must be executed in a Python 3.12+ installation.
 # Description: "Prepare NWI water regime" extracts the water regime code as the last capitalized letter in the NWI 'ATTRIBUTE' field and converts the water regimes to a raster.
 # ---------------------------------------------------------------------------
 
@@ -12,48 +12,56 @@ nodata_value = -128
 
 # Import packages
 import os
+import glob
 import time
 import collections
 import dbf
 import numpy as np
 import rasterio
 from osgeo import gdal
+from google.cloud import storage
 from akutils import *
+
+# Initialize GCS client
+storage_client = storage.Client()
 
 # Configure GDAL
 gdal.UseExceptions()
-gdal.SetConfigOption('GDAL_CACHEMAX', '16384')    # 16 GB raster cache
-gdal.SetConfigOption('OGR_SQLITE_CACHE', '2048')  # 2 GB SQLite read cache
+gdal.SetConfigOption('GDAL_CACHEMAX', '2048')
 
 #### SET UP DIRECTORIES, FILES, AND FIELDS
 ####____________________________________________________
 
+# Define GCS base name
+gcs_base = 'gs://akveg-data/wetlands_v2p1'
+
+# Define final GCS path for the output
+output_name = 'water_regime_10m_3338.tif'
+final_gcs_output = f'{gcs_base}/source_data/{output_name}'
+
 # Set root directory
-drive = 'C:/'
-root_folder = 'ACCS_Work'
+drive = '/home'
+root_folder = 'twnawrocki'
 
 # Define folder structure
-project_folder = os.path.join(drive, root_folder, 'Projects/VegetationEcology/AKVEG_Map/Data')
-region_folder = os.path.join(project_folder, 'data_input/region_data')
-type_folder = os.path.join(project_folder, 'data_output/veg_types/rasters_final')
-ancillary_folder = os.path.join(project_folder, 'data_input/ancillary_data/processed')
-wetlands_folder = os.path.join(project_folder, 'data_input/surficial_wetlands')
-source_geopackage = os.path.join(wetlands_folder, 'source/AK_geopackage_wetlands.gpkg')
+region_folder = os.path.join(drive, root_folder, 'data_input/region_data')
+type_folder = os.path.join(drive, root_folder, 'data_output/veg_types')
+ancillary_folder = os.path.join(drive, root_folder, 'data_input/ancillary_data')
+source_folder = os.path.join(drive, root_folder, 'data_input/source_data')
+tile_folder = os.path.join(drive, root_folder, 'data_input/source_tiles')
 
 # Define input files and fields
-area_input = os.path.join(region_folder, 'AlaskaYukon_CategoricalDomain_v2p1_10m_3338.tif')
+area_input = os.path.join(region_folder, 'alaska_domain_v2p1_10m_3338.tif')
 type_input = os.path.join(type_folder, 'types_10m_3338.tif')
-year_input = os.path.join(wetlands_folder, 'nwi_year_10m_3338.tif')
+year_input = os.path.join(source_folder, 'nwi_year_10m_3338.tif')
 bioclim_input = os.path.join(ancillary_folder, 'AlaskaYukon_VegetationRegions_10m_3338.tif')
-wetlands_input = 'AK_Wetlands'
-regime_field = 'water_regime'
 
 # Define intermediate files
-regime_intermediate = os.path.join(wetlands_folder, 'water_regime_int_10m_3338.tif')
-regime_corrected = os.path.join(wetlands_folder, 'water_regime_corr_10m_3338.tif')
+vrt_intermediate = os.path.join(source_folder, 'water_regime_int_10m_3338.vrt')
+regime_corrected = os.path.join(source_folder, 'water_regime_corr_10m_3338.tif')
 
 # Define output files
-regime_output = os.path.join(wetlands_folder, 'water_regime_10m_3338.tif')
+regime_output = os.path.join(source_folder, 'water_regime_10m_3338.tif')
 
 # Define Cowardin water regime metadata -- value: (letter_code, is_tidal, description)
 regime_metadata = {
@@ -79,8 +87,8 @@ regime_metadata = {
     19: ('V', True,  'Permanently Flooded-Tidal')
 }
 
-# Define AKVEG types to exclude
-exclusion_types = np.array(
+# Define AKVEG non-wetland types
+mesic_types = np.array(
     [1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
      11, 12, 13, 14, 15, 16,
      53, 54, 55, 61, 62, 63, 64, 65, 66, 71, 72,
@@ -91,49 +99,89 @@ exclusion_types = np.array(
      171, 172, 173, 174, 175, 181, 182, 183, 184, 185, 186,
      194, 195,
      281, 282, 283, 284, 291, 292, 293, 294,
-     994, 995, 996, 997, 999])
+     994, 995, 996, 997])
 
-#### CONVERT NWI WATER REGIME TO RASTER
+# Define AKVEG wetland types
+wet_types = np.array(
+    [31, 32, 33, 34, 43, 44,
+     73, 74, 75, 76, 81, 82, 83,
+     91, 92, 93, 94, 95,
+     201, 202, 203, 204, 205, 206, 207,
+     211, 215, 216, 217, 225, 226, 227, 228,
+     241, 242, 243, 244, 261, 262, 263, 264,
+     305, 306, 316, 321, 322,
+     994, 995, 996, 998]
+)
+
+# Build boolean lookup table marking only specified mesic_types as True
+mesic_lut = np.zeros(1000, dtype=bool)
+mesic_lut[mesic_types] = True
+
+# Build boolean lookup table marking only specified wet_types as True
+wet_lut = np.zeros(1000, dtype=bool)
+wet_lut[wet_types] = True
+
+#### DOWNLOAD RASTER TILES AND PREPARE VRT
 ####____________________________________________________
-if not os.path.exists(regime_intermediate):
-    print(f'Converting NWI water regime to raster...')
+
+# Create vrt if it does not already exist
+if not os.path.exists(vrt_intermediate):
+    # Identify all raster tiles in target folder on Google Cloud Storage
+    raster_tiles = gcs_list_files(f'{gcs_base}/source_tiles', storage_client, extension='.tif')
+
+    # Download each raster tile to local folder
+    tile_count = 1
+    print('Downloading raster tiles...')
+    start_time = time.time()
+    for raster_uri in raster_tiles:
+        if tile_count % 1000 == 0 or tile_count == len(raster_tiles):
+            print(f'\tDownloading tile {tile_count} of {len(raster_tiles)}...')
+        # Extract filename from uri
+        file_name = os.path.split(raster_uri)[1]
+        # Define the local download path
+        raster_file = os.path.join(tile_folder, file_name)
+        # Download raster tile
+        download_from_gcs(raster_uri, raster_file, storage_client)
+        # Check and update nodata value if it does not match the specified nodata value
+        with rasterio.open(raster_file, 'r+') as src:
+            current_nodata = src.nodata
+            if current_nodata != nodata_value:
+                # Read the pixel array
+                data = src.read(1)
+                # Replace erroneous nodata values
+                data = np.where(data == current_nodata, nodata_value, data)
+                # Write the updated array back to disk
+                src.write(data, 1)
+                # Update the file's internal metadata
+                src.nodata = nodata_value
+        # Increase count
+        tile_count += 1
+    end_timing(start_time)
+
+    # Define input files for vrt merge
+    input_files = glob.glob(f'{tile_folder}/*.tif')
+    print(f'Merging {len(input_files)} tiles...')
     start_time = time.time()
 
     # Read area bounds
     area_bounds = raster_bounds(area_input)
 
-    # Set output raster options
-    rasterize_options = gdal.RasterizeOptions(
-        format='GTiff',
-        layers=[wetlands_input],
-        outputType=gdal.GDT_Int8,
-        creationOptions=[
-            'COMPRESS=LZW',
-            'TILED=YES',
-            'BLOCKXSIZE=512',
-            'BLOCKYSIZE=512',
-            'NUM_THREADS=ALL_CPUS',
-            'BIGTIFF=YES'
-        ],
-        outputBounds=area_bounds,
-        outputSRS='EPSG:3338',
-        xRes=10,
-        yRes=10,
-        attribute=regime_field,
-        noData=nodata_value,
-        initValues=[0],
-        allTouched=False
-    )
-
-    # Convert NWI water regime to raster directly from the GDB
-    raster_ds = gdal.Rasterize(regime_intermediate, source_geopackage, options=rasterize_options)
-    raster_ds = None
+    # Merge raster tiles
+    vrt_ds = gdal.BuildVRT(vrt_intermediate,
+                           input_files,
+                           outputSRS='EPSG:3338',
+                           xRes=10,
+                           yRes=10,
+                           srcNodata=nodata_value,
+                           VRTNodata=nodata_value,
+                           outputBounds=area_bounds)
+    vrt_ds = None
     end_timing(start_time)
 
-#### CORRECT NWI WATER REGIME USING AKVEG TYPES
+#### CORRECT NWI RASTER
 ####____________________________________________________
 if not os.path.exists(regime_corrected):
-    print(f'Correcting NWI water regime...')
+    print('Correcting NWI water regime...')
     start_time = time.time()
 
     # Prepare output data profile
@@ -154,7 +202,7 @@ if not os.path.exists(regime_corrected):
     type_raster = rasterio.open(type_input)
     year_raster = rasterio.open(year_input)
     bioclim_raster = rasterio.open(bioclim_input)
-    regime_raster = rasterio.open(regime_intermediate)
+    regime_raster = rasterio.open(vrt_intermediate)
 
     # Correct NWI water regime
     with rasterio.open(regime_corrected, 'w', **output_profile) as dst:
@@ -169,6 +217,12 @@ if not os.path.exists(regime_corrected):
             # Load area block
             area_block = area_raster.read(1, window=window, masked=False)
 
+            # Skip reading other rasters if block is entirely outside study area
+            if not np.any(area_block == 1):
+                dst.write(np.full(area_block.shape, nodata_value, dtype='int8'), 1, window=window)
+                count, progress = raster_block_progress(100, total_windows, count, progress)
+                continue
+
             # Compute bounds of the current output window
             window_bounds = rasterio.windows.bounds(window, area_raster.transform)
 
@@ -181,18 +235,34 @@ if not os.path.exists(regime_corrected):
             # Set no data to zero
             raster_block = np.where(regime_block == nodata_value, 0, regime_block)
 
-            # Remove mesic types
+            # Remove mesic types using Boolean lookup table
+            mesic_excluded = (type_block >= 0) & (type_block < 1000)
+            mesic_excluded[mesic_excluded] = mesic_lut[type_block[mesic_excluded]]
             raster_block = np.where(
-                (raster_block != 0) & (np.isin(type_block, exclusion_types)),
+                (raster_block != 0) & mesic_excluded,
                 nodata_value, raster_block)
 
-            # Remove image years prior to 2000
+            # Remove wet types using Boolean lookup table
+            wet_excluded = (type_block >= 0) & (type_block < 1000)
+            wet_excluded[wet_excluded] = wet_lut[type_block[wet_excluded]]
             raster_block = np.where(
-                (year_block < 2000) & (bioclim_block != 8),
+                (raster_block == 0) & wet_excluded,
                 nodata_value, raster_block)
+
+            # Remove image years prior to 2013 (except 2002 data for NPR-A)
+            raster_block = np.where(
+                (year_block >= 2013) | ((year_block == 2002) & (bioclim_block == 1)),
+                raster_block, nodata_value)
 
             # Omit rare water regimes
-            raster_block = np.where(np.isin(raster_block, [7, 9, 10, 17]), nodata_value, raster_block)
+            raster_block = np.where(
+                (raster_block == 7) | (raster_block == 9)
+                | (raster_block == 10) | (raster_block == 15),
+                nodata_value, raster_block)
+
+            # Merge rare water regimes
+            raster_block = np.where(raster_block == 12, 11, raster_block)
+            raster_block = np.where(raster_block == 17, 16, raster_block)
 
             # Enforce study area boundary
             raster_block = np.where(area_block == 1, raster_block, nodata_value)
@@ -201,7 +271,7 @@ if not os.path.exists(regime_corrected):
             dst.write(raster_block.astype('int8'), 1, window=window)
 
             # Report progress
-            count, progress = raster_block_progress(100, len(window_list), count, progress)
+            count, progress = raster_block_progress(100, total_windows, count, progress)
     end_timing(start_time)
 
     # Close rasters
@@ -232,6 +302,12 @@ if not os.path.exists(regime_output):
     # Translate raster to cloud-optimized geotiff
     cog_ds = gdal.Translate(regime_output, regime_corrected, options=cog_options)
     cog_ds = None
+    end_timing(start_time)
+
+    # Upload post-processed raster to GCS
+    print('Uploading cloud-optimized geotiff to Google Cloud...')
+    start_time = time.time()
+    upload_to_gcs(regime_output, final_gcs_output, storage_client)
     end_timing(start_time)
 
 #### BUILD RASTER ATTRIBUTE TABLE
@@ -304,3 +380,12 @@ end_timing(start_time)
 cpg_output = regime_output + '.vat.cpg'
 with open(cpg_output, 'w') as cpg_file:
     cpg_file.write('UTF-8')
+
+# Upload post-processed attribute table and cpg to GCS
+print('Uploading attribute table and cpg to Google Cloud...')
+start_time = time.time()
+attribute_gcs_output = f'{gcs_base}/source_data/{os.path.split(attribute_output)[1]}'
+upload_to_gcs(attribute_output, attribute_gcs_output, storage_client)
+cpg_gcs_output = f'{gcs_base}/source_data/{os.path.split(cpg_output)[1]}'
+upload_to_gcs(cpg_output, cpg_gcs_output, storage_client)
+end_timing(start_time)
