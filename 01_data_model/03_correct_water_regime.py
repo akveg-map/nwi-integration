@@ -28,6 +28,7 @@ storage_client = storage.Client()
 # Configure GDAL
 gdal.UseExceptions()
 gdal.SetConfigOption('GDAL_CACHEMAX', '2048')
+gdal.SetConfigOption('GDAL_MAX_DATASET_POOL_SIZE', '450')
 
 #### SET UP DIRECTORIES, FILES, AND FIELDS
 ####____________________________________________________
@@ -45,14 +46,13 @@ root_folder = 'twnawrocki'
 
 # Define folder structure
 region_folder = os.path.join(drive, root_folder, 'data_input/region_data')
-type_folder = os.path.join(drive, root_folder, 'data_output/veg_types')
 ancillary_folder = os.path.join(drive, root_folder, 'data_input/ancillary_data')
 source_folder = os.path.join(drive, root_folder, 'data_input/source_data')
 tile_folder = os.path.join(drive, root_folder, 'data_input/source_tiles')
 
 # Define input files and fields
 area_input = os.path.join(region_folder, 'alaska_domain_v2p1_10m_3338.tif')
-type_input = os.path.join(type_folder, 'types_10m_3338.tif')
+type_input = os.path.join(ancillary_folder, 'types_10m_3338.tif')
 year_input = os.path.join(source_folder, 'nwi_year_10m_3338.tif')
 bioclim_input = os.path.join(ancillary_folder, 'AlaskaYukon_VegetationRegions_10m_3338.tif')
 
@@ -232,15 +232,12 @@ if not os.path.exists(regime_corrected):
             bioclim_block = read_raster_block(bioclim_raster, window_bounds)
             regime_block = read_raster_block(regime_raster, window_bounds)
 
-            # Set no data to zero
-            raster_block = np.where(regime_block == nodata_value, 0, regime_block)
-
             # Remove mesic types using Boolean lookup table
             mesic_excluded = (type_block >= 0) & (type_block < 1000)
             mesic_excluded[mesic_excluded] = mesic_lut[type_block[mesic_excluded]]
             raster_block = np.where(
-                (raster_block != 0) & mesic_excluded,
-                nodata_value, raster_block)
+                (regime_block != 0) & mesic_excluded,
+                nodata_value, regime_block)
 
             # Remove wet types using Boolean lookup table
             wet_excluded = (type_block >= 0) & (type_block < 1000)
@@ -249,10 +246,8 @@ if not os.path.exists(regime_corrected):
                 (raster_block == 0) & wet_excluded,
                 nodata_value, raster_block)
 
-            # Remove image years prior to 2013 (except 2002 data for NPR-A)
-            raster_block = np.where(
-                (year_block >= 2013) | ((year_block == 2002) & (bioclim_block == 1)),
-                raster_block, nodata_value)
+            # Remove image years prior to 2013
+            raster_block = np.where(year_block >= 2013, raster_block, nodata_value)
 
             # Omit rare water regimes
             raster_block = np.where(
@@ -350,7 +345,7 @@ unique_values = sorted(value_counts.keys())
 # Define DBF table fields ('L' = Boolean/Logical)
 attribute_table = dbf.Table(
     attribute_output,
-    'VALUE N(10,0); COUNT N(20,0); WTR_RGM C(10); TIDAL L; DESCRIPTION C(254)',
+    'VALUE N(10,0); COUNT N(15,0); WTR_RGM C(10); TIDAL L; DESCRIPT C(254)',
     codepage='utf8'
 )
 

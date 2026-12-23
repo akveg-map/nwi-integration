@@ -8,7 +8,9 @@
 
 # Set execution parameters
 nodata_value = -128
-target_count = 100000
+target_nonwet = 250000
+target_wet = 50000
+target_min = 20000
 min_dist_m = 20
 oversample_factor = 2
 seed = 42
@@ -26,16 +28,14 @@ import rasterio
 from google.cloud import storage
 from akutils import *
 
-# Initialize GCS client
+# Initialize Google Cloud Storage client
 storage_client = storage.Client()
 
 #### SET UP DIRECTORIES, FILES, AND FIELDS
 ####____________________________________________________
 
-# Define GCS base name
+# Define Google Cloud Storage paths
 gcs_base = 'gs://akveg-data/wetlands_v2p1'
-
-# Define final GCS path for the output
 final_gcs_output = f'{gcs_base}/sample_data/water_regime_training_3338.gpkg'
 
 # Set root directory
@@ -50,13 +50,11 @@ sample_geopackage = os.path.join(sample_folder, 'water_regime_training_3338.gpkg
 # Define input files
 regime_input = os.path.join(source_folder, 'water_regime_10m_3338.tif')
 attribute_input = regime_input + '.vat.dbf'
-if not os.path.exists(attribute_input):
-    raise FileNotFoundError(f'Raster attribute table not found: {attribute_input}')
 
-# Define output layer
+# Define output files
 output_layer = 'water_regime_training_3338'
 
-# Delete output layer if it already exists
+# Remove output layer if it exists
 if os.path.exists(sample_geopackage):
     try:
         if output_layer in fiona.listlayers(sample_geopackage):
@@ -64,36 +62,53 @@ if os.path.exists(sample_geopackage):
     except Exception:
         pass
 
-# Initialize random number generator
+# Initialize reproducible random number generator
 rng = np.random.default_rng(seed)
 
 #### READ PIXEL COUNTS FROM RASTER ATTRIBUTE TABLE
 ####____________________________________________________
-
 print('Reading pixel counts from raster attribute table...')
 start_time = time.time()
+
+# Initialize empty counter for class counts
 class_counts = {}
 
+# Read attribute table
 attribute_table = dbf.Table(attribute_input)
 attribute_table.open(mode=dbf.READ_ONLY)
 try:
     for record in attribute_table:
-        val = int(record['VALUE'])
-        cnt = int(record['COUNT'])
-        if val != nodata_value and cnt > 0:
-            class_counts[val] = cnt
+        value = int(record['VALUE'])
+        count = int(record['COUNT'])
+        if value != nodata_value and count > 0:
+            class_counts[value] = count
 finally:
     attribute_table.close()
 
+# Ensure the attribute table contains at least one valid raster class
 if not class_counts:
     raise RuntimeError('No valid pixel counts found in raster attribute table.')
 
-# Compute per-class sampling probability with oversampling buffer
+# Assign class-specific targets, skip undersized classes, and compute oversampled pixel draw probabilities
+target_counts = {}
 sample_probs = {}
-for val, total_px in sorted(class_counts.items()):
-    desired = target_count * oversample_factor
-    # Add 5% buffer to account for binomial variance across blocks
-    sample_probs[val] = min(1.0, (desired * 1.05) / total_px)
+for value, total_pixels in sorted(class_counts.items()):
+    # Skip classes whose total pixel count cannot exceed the minimum point threshold
+    if total_pixels <= target_min:
+        print(f'\tDropping value {value:>2}: only {total_pixels} pixels (<= {target_min} minimum).')
+        continue
+
+    # Set target counts for non-wetland (0) and all wetland classes
+    target_value = target_nonwet if value == 0 else target_wet
+    target_counts[value] = target_value
+
+    # Calculate per-pixel draw probability with 5% buffer for block-level binomial variance
+    desired = target_value * oversample_factor
+    sample_probs[value] = min(1.0, (desired * 1.05) / total_pixels)
+
+# Stop execution if no raster classes meet the pre-sampling pixel threshold
+if not sample_probs:
+    raise RuntimeError(f'No raster values have more than {target_min} pixels.')
 end_timing(start_time)
 
 #### DRAW CANDIDATE SAMPLE COORDINATES
@@ -101,52 +116,66 @@ end_timing(start_time)
 print('Drawing candidate sample coordinates...')
 start_time = time.time()
 
-# Initialize empty collections for rows and columns
+# Initialize dictionaries to accumulate candidate pixel row and column indices per class
 candidate_rows = collections.defaultdict(list)
 candidate_cols = collections.defaultdict(list)
 
-# Sample random points from the raster
+# Stream raster blocks to draw spatially uniform candidate pixels for each qualifying class
 with rasterio.open(regime_input) as src:
-    # Find number of raster blocks
+    # Verify int8 dtype so +128 offset maps all pixel values safely into [0, 255]
+    if src.dtypes[0] != 'int8':
+        raise ValueError(f'Expected int8 raster for bincount sampling, got {src.dtypes[0]}.')
+
+    # Build list of native raster block windows
     window_list = [window for _, window in src.block_windows(1)]
     total_windows = len(window_list)
     count, progress = 1, 0
 
-    # Define the transform
+    # Define transform
     transform = src.transform
 
-    # Iterate processing through raster blocks
+    # Iterate through each raster block and randomly sample pixels per class
     for window in window_list:
-        # Read block data
+        # Read block pixel values and fast-skip blocks consisting entirely of nodata
         regime_block = src.read(1, window=window)
         if np.all(regime_block == nodata_value):
             count, progress = raster_block_progress(100, total_windows, count, progress)
             continue
 
-        # Define row and column offsets
+        # Record global row/column offsets and local block width for index conversion
         row_off = window.row_off
         col_off = window.col_off
+        block_width = regime_block.shape[1]
 
-        # Sample raster value
-        for val in np.unique(regime_block):
-            val = int(val)
-            if val == nodata_value or val not in sample_probs:
+        # Count occurrences of every int8 value in one pass (shifted by +128 so -128..127 maps to 0..255)
+        counts = np.bincount(regime_block.ravel().astype(np.int16) + 128, minlength=256)
+
+        # Draw candidate pixel coordinates for each qualifying water regime present in the block
+        for shifted_val in np.nonzero(counts)[0]:
+            value = int(shifted_val) - 128
+            if value == nodata_value or value not in sample_probs:
                 continue
 
-            r_idx, c_idx = np.where(regime_block == val)
-            n_px = len(r_idx)
-            prob = sample_probs[val]
+            # Retrieve block pixel count and sampling probability for the current class
+            n_px = int(counts[shifted_val])
+            prob = sample_probs[value]
 
+            # Retain all pixels when probability is 1.0; otherwise draw count first and locate pixels only if n_draw > 0
             if prob >= 1.0:
-                candidate_rows[val].append(r_idx + row_off)
-                candidate_cols[val].append(c_idx + col_off)
+                flat_idx = np.flatnonzero(regime_block == value)
+                r_idx, c_idx = np.divmod(flat_idx, block_width)
+                candidate_rows[value].append(r_idx + row_off)
+                candidate_cols[value].append(c_idx + col_off)
             else:
                 n_draw = rng.binomial(n_px, prob)
                 if n_draw > 0:
-                    chosen = rng.choice(n_px, size=n_draw, replace=False)
-                    candidate_rows[val].append(r_idx[chosen] + row_off)
-                    candidate_cols[val].append(c_idx[chosen] + col_off)
+                    flat_idx = np.flatnonzero(regime_block == value)
+                    chosen = flat_idx[rng.choice(n_px, size=n_draw, replace=False)]
+                    r_idx, c_idx = np.divmod(chosen, block_width)
+                    candidate_rows[value].append(r_idx + row_off)
+                    candidate_cols[value].append(c_idx + col_off)
 
+        # Report block processing progress
         count, progress = raster_block_progress(100, total_windows, count, progress)
 end_timing(start_time)
 
@@ -155,34 +184,34 @@ end_timing(start_time)
 print('Applying minimum distance thinning per water regime...')
 start_time = time.time()
 
-# Create minimum distance attribute
+# Prepare squared minimum distance threshold and container for thinned per-class tables
 min_dist_sq = min_dist_m ** 2
-
-# Create empty list to store results
 all_dfs = []
 
-# Process candidate points
-for val in sorted(candidate_rows.keys()):
-    rows = np.concatenate(candidate_rows[val])
-    cols = np.concatenate(candidate_cols[val])
+# Thin candidates per water regime class to enforce minimum spatial separation and retention floor
+for value in sorted(candidate_rows.keys()):
+    target_value = target_counts[value]
 
-    # Shuffle candidates so spatial thinning is unbiased across the state
+    # Combine block-level candidate indices and randomly shuffle to avoid geographic ordering bias
+    rows = np.concatenate(candidate_rows[value])
+    cols = np.concatenate(candidate_cols[value])
     perm = rng.permutation(len(rows))
     rows = rows[perm]
     cols = cols[perm]
 
-    # Convert pixel indices to center coordinates
+    # Convert shuffled pixel row/column indices to EPSG:3338 pixel center coordinates
     xs, ys = rasterio.transform.xy(transform, rows, cols, offset='center')
     xs = np.asarray(xs, dtype=np.float64)
     ys = np.asarray(ys, dtype=np.float64)
 
-    # Enforce minimum distance separation using a 2D spatial hash grid
+    # Accept points separated by at least min_dist_m using a 2D spatial hash grid
     grid = {}
     kept_idx = []
     for idx, (x, y) in enumerate(zip(xs, ys)):
         gx = int(x // min_dist_m)
         gy = int(y // min_dist_m)
 
+        # Check the 8 surrounding cells for any previously accepted neighbor within min_dist_m
         too_close = False
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
@@ -197,35 +226,43 @@ for val in sorted(candidate_rows.keys()):
             if too_close:
                 break
 
+        # Keep point if clear of neighbors and stop once the class target count is reached
         if not too_close:
             kept_idx.append(idx)
             grid.setdefault((gx, gy), []).append((x, y))
-            if len(kept_idx) == target_count:
+            if len(kept_idx) == target_value:
                 break
 
+    # Drop any class that fails to exceed the minimum point count after spatial thinning
+    if len(kept_idx) <= target_min:
+        print(f'\tDropping value {value:>2}: {len(kept_idx):,} <= {target_min} minimum points.')
+        continue
+
+    # Assemble retained point coordinates and class labels into a stratum DataFrame
     kept_xs = xs[kept_idx]
     kept_ys = ys[kept_idx]
-
-    print(f'  Value {val:>2}: retained {len(kept_idx):,} / {target_count:,} points (from {class_counts[val]:,} pixels)')
-
-    stratum_df = pd.DataFrame({
-        'water_regime': np.full(len(kept_idx), val, dtype=np.int16),
+    stratum_data = pd.DataFrame({
+        'water_regime': np.full(len(kept_idx), value, dtype=np.int16),
         'cent_x': kept_xs,
         'cent_y': kept_ys
     })
-    all_dfs.append(stratum_df)
+    all_dfs.append(stratum_data)
 end_timing(start_time)
 
-# Combine all strata and construct GeoDataFrame
-combined_df = pd.concat(all_dfs, ignore_index=True)
+# Ensure at least one class passed the post-thinning minimum count threshold
+if not all_dfs:
+    raise RuntimeError(f'No raster values yielded more than {target_min} points after spatial thinning.')
+
+# Merge all retained strata into a single EPSG:3338 point GeoDataFrame
+combined_data = pd.concat(all_dfs, ignore_index=True)
 sample_data = gpd.GeoDataFrame(
-    combined_df,
-    geometry=gpd.points_from_xy(combined_df['cent_x'], combined_df['cent_y']),
+    combined_data,
+    geometry=gpd.points_from_xy(combined_data['cent_x'], combined_data['cent_y']),
     crs='EPSG:3338'
 )
 
-# Export final GeoPackage using pyogrio + pyarrow
-print(f'Exporting {len(sample_data):,} points to layer {output_layer}...')
+# Write the final training points to a local geopackage using pyogrio with Arrow acceleration
+print(f'Exporting {len(sample_data)} points...')
 start_time = time.time()
 sample_data.to_file(
     sample_geopackage,
@@ -236,7 +273,7 @@ sample_data.to_file(
 )
 end_timing(start_time)
 
-# Upload sample data to GCS
+# Upload the completed geopackage to Google Cloud Storage
 print('Uploading sample data to Google Cloud...')
 start_time = time.time()
 upload_to_gcs(sample_geopackage, final_gcs_output, storage_client)

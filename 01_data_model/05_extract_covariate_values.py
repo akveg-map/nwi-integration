@@ -30,6 +30,8 @@ gdal.SetCacheMax(536870912)  # 512 MB raster cache
 # Define execution parameters
 nodata_value = -32768
 tile_size_m = 10000
+buffer_radius_m = 20.0
+output_dtype = np.int16
 
 #### SET UP DIRECTORIES, FILES, AND FIELDS
 ####____________________________________________________
@@ -52,7 +54,7 @@ root_folder = 'twnawrocki'
 region_geopackage = os.path.join(drive, root_folder, 'data_input/region_data/region_data_3338.gpkg')
 sample_folder = os.path.join(drive, root_folder, 'data_input/sample_data')
 sample_geopackage = os.path.join(sample_folder, 'water_regime_training_3338.gpkg')
-vrt_folder = os.path.join(drive, root_folder, 'data_output/vrt_data')
+vrt_folder = os.path.join(drive, root_folder, 'data_input/vrt_data')
 
 # Define input files
 validation_layer = 'tiles_100_v2p1_3338'
@@ -79,6 +81,144 @@ predictor_s2 = [f's2_{i}_{band}' for i in range(1, 6) for band in
                  'redge4', 'swir1', 'swir2', 'nbr', 'ngrdi', 'ndmi', 'ndsi',
                  'ndvi', 'ndwi']]
 predictor_all = predictor_env + predictor_s1 + predictor_s2
+
+#### DEFINE FUNCTIONS
+####____________________________________________________
+
+def circle_grid_weights(dx, dy, radius_m, px_w, px_h):
+    """
+    Compute exact intersection areas (in map units^2) between circles of radius
+    `radius_m` and their surrounding (2*pad_r + 1) x (2*pad_c + 1) raster pixels.
+
+    Parameters
+    ----------
+    dx : np.ndarray, shape (N,)
+        Point x-offset from the containing pixel's left edge, in [0, px_w).
+    dy : np.ndarray, shape (N,)
+        Point y-offset from the containing pixel's row-origin edge, in [0, px_h).
+    radius_m : float
+        Circle radius in CRS linear units (meters for EPSG:3338).
+    px_w, px_h : float
+        Absolute pixel width and height in CRS linear units.
+
+    Returns
+    -------
+    weights : np.ndarray, shape (N, 2*pad_r + 1, 2*pad_c + 1)
+        Exact overlap area for each pixel in the neighborhood.
+    """
+    pad_c = int(np.ceil(radius_m / px_w))
+    pad_r = int(np.ceil(radius_m / px_h))
+
+    # Grid-line coordinates relative to each point center (0, 0)
+    col_edges = np.arange(-pad_c, pad_c + 2, dtype=np.float64) * px_w
+    row_edges = np.arange(-pad_r, pad_r + 2, dtype=np.float64) * px_h
+
+    xe = col_edges[None, None, :] - dx[:, None, None]  # (N, 1, nc + 1)
+    ye = row_edges[None, :, None] - dy[:, None, None]  # (N, nr + 1, 1)
+
+    R = float(radius_m)
+    R2 = R * R
+
+    # First-quadrant integral Q(|x|, |y|) = Area([0, |x|] x [0, |y|] intersect disk(R))
+    u = np.minimum(np.abs(xe), R)
+    b = np.minimum(np.abs(ye), R)
+
+    x_crit = np.sqrt(np.maximum(0.0, (R - b) * (R + b)))
+    y_u = np.sqrt(np.maximum(0.0, (R - u) * (R + u)))
+
+    dtheta = np.arctan2(b, x_crit) - np.arctan2(y_u, u)
+    Q_part = 0.5 * (u * y_u + x_crit * b + R2 * dtheta)
+    Q = np.where(u <= x_crit, u * b, Q_part)
+
+    # Signed cumulative area from (0, 0) to (xe, ye), then 2D finite difference per pixel
+    S = np.sign(xe) * np.sign(ye) * Q
+    weights = S[:, 1:, 1:] - S[:, :-1, 1:] - S[:, 1:, :-1] + S[:, :-1, :-1]
+    return np.maximum(0.0, weights)
+
+
+def extract_weighted_means(src, band_indices, band_names, xs, ys, tile_slices,
+                           radius_m, nodata_value, out_dtype=np.float32):
+    """
+    Extract exact area-weighted circular means for one or more raster bands
+    using padded 10 km tile windowed reads.
+    """
+    transform = src.transform
+    if transform.b != 0.0 or transform.d != 0.0:
+        raise ValueError('Rotated/sheared rasters are not supported by axis-aligned extraction.')
+
+    px_w = abs(transform.a)
+    px_h = abs(transform.e)
+    pad_c = int(np.ceil(radius_m / px_w))
+    pad_r = int(np.ceil(radius_m / px_h))
+
+    # Pre-compute flattened neighborhood row/col offsets matching circle_grid_weights
+    r_offsets = np.arange(-pad_r, pad_r + 1, dtype=np.int64)
+    c_offsets = np.arange(-pad_c, pad_c + 1, dtype=np.int64)
+    off_r, off_c = np.meshgrid(r_offsets, c_offsets, indexing='ij')
+    off_r = off_r.ravel()
+    off_c = off_c.ravel()
+
+    # Check if source declares an additional nodata sentinel
+    src_nodata = src.nodata
+    has_extra_nodata = (
+        src_nodata is not None
+        and not np.isnan(src_nodata)
+        and src_nodata != nodata_value
+    )
+    round_output = np.issubdtype(out_dtype, np.integer)
+
+    n_points = len(xs)
+    results = {name: np.full(n_points, nodata_value, dtype=out_dtype) for name in band_names}
+
+    for start, end in tile_slices:
+        tx = xs[start:end]
+        ty = ys[start:end]
+        m = end - start
+
+        # Exact floating-point pixel coordinates and sub-pixel offsets
+        col_f = (tx - transform.c) / transform.a
+        row_f = (ty - transform.f) / transform.e
+        cols = np.floor(col_f).astype(np.int64)
+        rows = np.floor(row_f).astype(np.int64)
+        dx = (col_f - cols) * px_w
+        dy = (row_f - rows) * px_h
+
+        # Compute exact pixel overlap areas once per tile and reuse across all bands
+        weights = circle_grid_weights(dx, dy, radius_m, px_w, px_h).reshape(m, -1)
+
+        # Pad the tile bounding window so every point's circular neighborhood fits inside
+        r_min = int(rows.min()) - pad_r
+        r_max = int(rows.max()) + pad_r
+        c_min = int(cols.min()) - pad_c
+        c_max = int(cols.max()) + pad_c
+
+        win = Window(c_min, r_min, c_max - c_min + 1, r_max - r_min + 1)
+        block = src.read(band_indices, window=win, boundless=True, fill_value=nodata_value)
+
+        local_r = (rows - r_min)[:, None] + off_r[None, :]
+        local_c = (cols - c_min)[:, None] + off_c[None, :]
+
+        # Compute area-weighted mean per band, excluding nodata pixels
+        for b_idx, name in enumerate(band_names):
+            patch = block[b_idx, local_r, local_c].astype(np.float64)
+            valid = (patch != nodata_value) & np.isfinite(patch)
+            if has_extra_nodata:
+                valid &= (patch != src_nodata)
+
+            w_valid = np.where(valid, weights, 0.0)
+            w_sum = w_valid.sum(axis=1)
+            val_sum = (np.where(valid, patch, 0.0) * w_valid).sum(axis=1)
+
+            means = np.full(m, nodata_value, dtype=np.float64)
+            has_data = w_sum > 0.0
+            if round_output:
+                means[has_data] = np.rint(val_sum[has_data] / w_sum[has_data])
+            else:
+                means[has_data] = val_sum[has_data] / w_sum[has_data]
+
+            results[name][start:end] = means.astype(out_dtype)
+
+    return results
 
 #### PREPARE RASTER COVARIATES
 ####____________________________________________________
@@ -182,7 +322,7 @@ tile_groups = sample_data.groupby(['_tile_y', '_tile_x'], sort=False).indices
 tile_slices = [(int(idx_arr[0]), int(idx_arr[-1]) + 1) for idx_arr in tile_groups.values()]
 sample_data = sample_data.drop(columns=['_tile_x', '_tile_y'])
 
-# Extract 1D coordinate arrays for fast vectorized row/col lookup
+# Extract 1D coordinate arrays for fast vectorized extraction
 xs = sample_data['cent_x'].to_numpy()
 ys = sample_data['cent_y'].to_numpy()
 n_points = len(xs)
@@ -193,38 +333,26 @@ end_timing(start_time)
 ####____________________________________________________
 
 # Start timing for environmental covariate extraction
-print('Extracting environmental covariates...')
+print(f'Extracting environmental covariates ({buffer_radius_m:g} m area-weighted mean)...')
 start_time = time.time()
 
 # Initialize dictionary to hold extracted 1D numpy arrays
 extracted = {}
 
-# Extract each environmental covariate raster using 10 km windowed reads
+# Extract each environmental covariate raster using padded 10 km windowed reads
 for name in predictor_env:
-    vals = np.full(n_points, nodata_value, dtype=np.int16)
-
-    # Read tight bounding window for each 10 km tile and index points in NumPy
     with rasterio.open(env_sources[name]) as src:
-        transform = src.transform
-        for start, end in tile_slices:
-            rows, cols = rasterio.transform.rowcol(transform, xs[start:end], ys[start:end])
-            rows = np.asarray(rows, dtype=np.int64)
-            cols = np.asarray(cols, dtype=np.int64)
-            r_min, r_max = int(rows.min()), int(rows.max())
-            c_min, c_max = int(cols.min()), int(cols.max())
-
-            win = Window(c_min, r_min, c_max - c_min + 1, r_max - r_min + 1)
-            block = src.read(1, window=win, boundless=True, fill_value=nodata_value)
-            vals[start:end] = block[rows - r_min, cols - c_min].astype(np.int16)
-
-    extracted[name] = vals
+        extracted[name] = extract_weighted_means(
+            src, [1], [name], xs, ys, tile_slices,
+            buffer_radius_m, nodata_value, output_dtype
+        )[name]
 end_timing(start_time)
 
 #### EXTRACT SENTINEL-1 COVARIATES
 ####____________________________________________________
 
 # Start timing for Sentinel-1 covariate extraction
-print('Extracting Sentinel-1 seasonal covariates...')
+print(f'Extracting Sentinel-1 seasonal covariates ({buffer_radius_m:g} m area-weighted mean)...')
 start_time = time.time()
 
 # Define band names for S1 data
@@ -251,25 +379,12 @@ with rasterio.open(s1_paths[0]) as s1_meta:
 s1_band_indices = [i for i, b in enumerate(s1_descriptions, start=1) if b]
 s1_band_names = [s1_translation.get(b, b) for b in s1_descriptions if b]
 
-# Pre-allocate 1D arrays for each Sentinel-1 band
-s1_stack = {name: np.full(n_points, nodata_value, dtype=np.int16) for name in s1_band_names}
-
-# Extract all Sentinel-1 bands per 10 km tile window
+# Extract all Sentinel-1 bands per padded 10 km tile window
 with rasterio.open(s1_seasonal_vrt) as s1_src:
-    transform = s1_src.transform
-    for start, end in tile_slices:
-        rows, cols = rasterio.transform.rowcol(transform, xs[start:end], ys[start:end])
-        rows = np.asarray(rows, dtype=np.int64)
-        cols = np.asarray(cols, dtype=np.int64)
-        r_min, r_max = int(rows.min()), int(rows.max())
-        c_min, c_max = int(cols.min()), int(cols.max())
-
-        win = Window(c_min, r_min, c_max - c_min + 1, r_max - r_min + 1)
-        block = s1_src.read(s1_band_indices, window=win, boundless=True, fill_value=nodata_value)
-        local_r, local_c = rows - r_min, cols - c_min
-
-        for b_idx, name in enumerate(s1_band_names):
-            s1_stack[name][start:end] = block[b_idx, local_r, local_c].astype(np.int16)
+    s1_stack = extract_weighted_means(
+        s1_src, s1_band_indices, s1_band_names, xs, ys, tile_slices,
+        buffer_radius_m, nodata_value, output_dtype
+    )
 
 # Cross-fill ascending and descending nodata values
 for season in ['1', '2', '3']:
@@ -290,7 +405,7 @@ end_timing(start_time)
 ####____________________________________________________
 
 # Start timing for Sentinel-2 median backup extraction
-print('Extracting Sentinel-2 median backup covariates...')
+print(f'Extracting Sentinel-2 median backup covariates ({buffer_radius_m:g} m area-weighted mean)...')
 start_time = time.time()
 
 # Define base names for S2 data
@@ -319,29 +434,16 @@ with rasterio.open(s2_median_paths[0]) as s2_med_meta:
 s2_med_indices = [i for i, b in enumerate(s2_backup_descriptions, start=1) if b]
 s2_med_names = [s2_median_translation.get(b, b) for b in s2_backup_descriptions if b]
 
-# Pre-allocate 1D arrays for each Sentinel-2 median backup band
-s2_backup_stack = {name: np.full(n_points, nodata_value, dtype=np.int16) for name in s2_med_names}
-
-# Extract all Sentinel-2 median backup bands per 10 km tile window
+# Extract all Sentinel-2 median backup bands per padded 10 km tile window
 with rasterio.open(s2_median_vrt) as s2_med_src:
-    transform = s2_med_src.transform
-    for start, end in tile_slices:
-        rows, cols = rasterio.transform.rowcol(transform, xs[start:end], ys[start:end])
-        rows = np.asarray(rows, dtype=np.int64)
-        cols = np.asarray(cols, dtype=np.int64)
-        r_min, r_max = int(rows.min()), int(rows.max())
-        c_min, c_max = int(cols.min()), int(cols.max())
-
-        win = Window(c_min, r_min, c_max - c_min + 1, r_max - r_min + 1)
-        block = s2_med_src.read(s2_med_indices, window=win, boundless=True, fill_value=nodata_value)
-        local_r, local_c = rows - r_min, cols - c_min
-
-        for b_idx, name in enumerate(s2_med_names):
-            s2_backup_stack[name][start:end] = block[b_idx, local_r, local_c].astype(np.int16)
+    s2_backup_stack = extract_weighted_means(
+        s2_med_src, s2_med_indices, s2_med_names, xs, ys, tile_slices,
+        buffer_radius_m, nodata_value, output_dtype
+    )
 end_timing(start_time)
 
 # Start timing for Sentinel-2 seasonal extraction
-print('Extracting Sentinel-2 seasonal covariates...')
+print(f'Extracting Sentinel-2 seasonal covariates ({buffer_radius_m:g} m area-weighted mean)...')
 start_time = time.time()
 
 # Read Sentinel-2 seasonal band descriptions from the first tile
@@ -366,25 +468,12 @@ for i, band in enumerate(s2_seasonal_descriptions, start=1):
 s2_seas_names = list(s2_map.keys())
 s2_seas_indices = [s2_map[name] for name in s2_seas_names]
 
-# Pre-allocate 1D arrays for each Sentinel-2 seasonal band
-s2_seas_raw = {name: np.full(n_points, nodata_value, dtype=np.int16) for name in s2_seas_names}
-
-# Extract all Sentinel-2 seasonal bands per 10 km tile window
+# Extract all Sentinel-2 seasonal bands per padded 10 km tile window
 with rasterio.open(s2_seasonal_vrt) as s2_seas_src:
-    transform = s2_seas_src.transform
-    for start, end in tile_slices:
-        rows, cols = rasterio.transform.rowcol(transform, xs[start:end], ys[start:end])
-        rows = np.asarray(rows, dtype=np.int64)
-        cols = np.asarray(cols, dtype=np.int64)
-        r_min, r_max = int(rows.min()), int(rows.max())
-        c_min, c_max = int(cols.min()), int(cols.max())
-
-        win = Window(c_min, r_min, c_max - c_min + 1, r_max - r_min + 1)
-        block = s2_seas_src.read(s2_seas_indices, window=win, boundless=True, fill_value=nodata_value)
-        local_r, local_c = rows - r_min, cols - c_min
-
-        for b_idx, name in enumerate(s2_seas_names):
-            s2_seas_raw[name][start:end] = block[b_idx, local_r, local_c].astype(np.int16)
+    s2_seas_raw = extract_weighted_means(
+        s2_seas_src, s2_seas_indices, s2_seas_names, xs, ys, tile_slices,
+        buffer_radius_m, nodata_value, output_dtype
+    )
 
 # Fill seasonal nodata with growing-season median and compute spectral indices
 print('Filling S2 gaps and computing spectral indices...')
@@ -397,8 +486,8 @@ for season in range(1, 6):
         name_backup = f's2_{band}'
 
         # Retrieve seasonal and backup arrays and fill nodata gaps
-        s2_data = s2_seas_raw.get(name_seasonal, np.full(n_points, nodata_value, dtype=np.int16))
-        s2_backup_data = s2_backup_stack.get(name_backup, np.full(n_points, nodata_value, dtype=np.int16))
+        s2_data = s2_seas_raw.get(name_seasonal, np.full(n_points, nodata_value, dtype=output_dtype))
+        s2_backup_data = s2_backup_stack.get(name_backup, np.full(n_points, nodata_value, dtype=output_dtype))
         s2_filled = np.where(s2_data == nodata_value, s2_backup_data, s2_data)
 
         # Store gap-filled band for index calculation and final output
