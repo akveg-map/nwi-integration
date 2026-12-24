@@ -1,36 +1,29 @@
 # ---------------------------------------------------------------------------
 # Extract covariate values
 # Author: Timm Nawrocki, Alaska Center for Conservation Science
-# Last Updated: 2026-12-20
+# Last Updated: 2026-12-23
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: 'Extract covariate values' extracts covariate values to the sample points for a set of multi-seasonal Sentinel-1 and -2 covariates and additional single band hydrographic, topographic, and climate covariates.
 # ---------------------------------------------------------------------------
 
-# Set environment for fast GCS binary reads
-import os
-os.environ['GDAL_GCS_BINARY_READ'] = 'YES'
-os.environ['GDAL_DISABLE_READDIR_ON_OPEN'] = 'EMPTY_DIR'
-os.environ['CPL_VSIL_CURL_CACHE_SIZE'] = '268435456'  # 256 MB remote HTTP range cache
+# Define execution parameters
+processors = 12
+processor = 1
+nodata_value = -32768
+buffer_radius_m = 10.0
 
 # Import packages
+import os
 import time
 import numpy as np
 import pandas as pd
 import geopandas as gpd
-from osgeo import gdal
 import rasterio
 from rasterio.windows import Window
 from google.cloud import storage
 from akutils import *
 
-# Configure GDAL
-gdal.UseExceptions()
-gdal.SetCacheMax(536870912)  # 512 MB raster cache
-
-# Define execution parameters
-nodata_value = -32768
-tile_size_m = 10000
-buffer_radius_m = 20.0
+# Set output data type
 output_dtype = np.int16
 
 #### SET UP DIRECTORIES, FILES, AND FIELDS
@@ -39,12 +32,10 @@ output_dtype = np.int16
 # Initialize GCS client
 storage_client = storage.Client()
 
-# Define GCS base name
+# Define GCS base paths
 gcs_base = 'gs://akveg-data'
-
-# Define final GCS path for the output
-output_name = 'water_regime_covariates_3338.parquet'
-final_gcs_output = f'{gcs_base}/wetlands_v2p1/sample_data/{output_name}'
+gcs_covariate_base = f'{gcs_base}/foliar_cover_v2p1/rasters_covariates'
+gcs_output_base = f'{gcs_base}/wetlands_v2p1/sample_data/covariate_tiles'
 
 # Set root directory
 drive = '/home'
@@ -52,21 +43,15 @@ root_folder = 'twnawrocki'
 
 # Define folder structure
 region_geopackage = os.path.join(drive, root_folder, 'data_input/region_data/region_data_3338.gpkg')
+covariate_folder = os.path.join(drive, root_folder, 'data_input/covariate_data')
 sample_folder = os.path.join(drive, root_folder, 'data_input/sample_data')
 sample_geopackage = os.path.join(sample_folder, 'water_regime_training_3338.gpkg')
-vrt_folder = os.path.join(drive, root_folder, 'data_input/vrt_data')
+tile_folder = os.path.join(sample_folder, 'covariate_tiles')
 
-# Define input files
+# Define input geopackage layers
+grid_layer = 'tiles_010_v2p1_3338'
 validation_layer = 'tiles_100_v2p1_3338'
 sample_layer = 'water_regime_training_3338'
-
-# Define intermediate VRT files
-s1_seasonal_vrt = os.path.join(vrt_folder, 's1_seasonal.vrt')
-s2_seasonal_vrt = os.path.join(vrt_folder, 's2_seasonal.vrt')
-s2_median_vrt = os.path.join(vrt_folder, 's2_median.vrt')
-
-# Define output file
-sample_output = os.path.join(sample_folder, output_name)
 
 # Define covariate sets
 predictor_env = ['coast', 'stream', 'river', 'wetness',
@@ -136,11 +121,11 @@ def circle_grid_weights(dx, dy, radius_m, px_w, px_h):
     return np.maximum(0.0, weights)
 
 
-def extract_weighted_means(src, band_indices, band_names, xs, ys, tile_slices,
-                           radius_m, nodata_value, out_dtype=np.float32):
+def extract_weighted_means(src, band_indices, band_names, tx, ty,
+                           radius_m, nodata_value, out_dtype=np.int16):
     """
-    Extract exact area-weighted circular means for one or more raster bands
-    using padded 10 km tile windowed reads.
+    Extract exact area-weighted circular means for all points within a single
+    10 km block from a local multi-band covariate raster.
     """
     transform = src.transform
     if transform.b != 0.0 or transform.d != 0.0:
@@ -158,6 +143,30 @@ def extract_weighted_means(src, band_indices, band_names, xs, ys, tile_slices,
     off_r = off_r.ravel()
     off_c = off_c.ravel()
 
+    # Exact floating-point pixel coordinates and sub-pixel offsets
+    col_f = (tx - transform.c) / transform.a
+    row_f = (ty - transform.f) / transform.e
+    cols = np.floor(col_f).astype(np.int64)
+    rows = np.floor(row_f).astype(np.int64)
+    dx = (col_f - cols) * px_w
+    dy = (row_f - rows) * px_h
+
+    # Compute exact pixel overlap areas once for the block and reuse across all bands
+    m = len(tx)
+    weights = circle_grid_weights(dx, dy, radius_m, px_w, px_h).reshape(m, -1)
+
+    # Pad the bounding window so every point's circular neighborhood fits inside
+    r_min = int(rows.min()) - pad_r
+    r_max = int(rows.max()) + pad_r
+    c_min = int(cols.min()) - pad_c
+    c_max = int(cols.max()) + pad_c
+
+    win = Window(c_min, r_min, c_max - c_min + 1, r_max - r_min + 1)
+    block = src.read(band_indices, window=win, boundless=True, fill_value=nodata_value)
+
+    local_r = (rows - r_min)[:, None] + off_r[None, :]
+    local_c = (cols - c_min)[:, None] + off_c[None, :]
+
     # Check if source declares an additional nodata sentinel
     src_nodata = src.nodata
     has_extra_nodata = (
@@ -167,122 +176,35 @@ def extract_weighted_means(src, band_indices, band_names, xs, ys, tile_slices,
     )
     round_output = np.issubdtype(out_dtype, np.integer)
 
-    n_points = len(xs)
-    results = {name: np.full(n_points, nodata_value, dtype=out_dtype) for name in band_names}
+    # Compute area-weighted mean per band, excluding nodata pixels
+    results = {}
+    for b_idx, name in enumerate(band_names):
+        patch = block[b_idx, local_r, local_c].astype(np.float64)
+        valid = (patch != nodata_value) & np.isfinite(patch)
+        if has_extra_nodata:
+            valid &= (patch != src_nodata)
 
-    for start, end in tile_slices:
-        tx = xs[start:end]
-        ty = ys[start:end]
-        m = end - start
+        w_valid = np.where(valid, weights, 0.0)
+        w_sum = w_valid.sum(axis=1)
+        val_sum = (np.where(valid, patch, 0.0) * w_valid).sum(axis=1)
 
-        # Exact floating-point pixel coordinates and sub-pixel offsets
-        col_f = (tx - transform.c) / transform.a
-        row_f = (ty - transform.f) / transform.e
-        cols = np.floor(col_f).astype(np.int64)
-        rows = np.floor(row_f).astype(np.int64)
-        dx = (col_f - cols) * px_w
-        dy = (row_f - rows) * px_h
+        means = np.full(m, nodata_value, dtype=np.float64)
+        has_data = w_sum > 0.0
+        if round_output:
+            means[has_data] = np.rint(val_sum[has_data] / w_sum[has_data])
+        else:
+            means[has_data] = val_sum[has_data] / w_sum[has_data]
 
-        # Compute exact pixel overlap areas once per tile and reuse across all bands
-        weights = circle_grid_weights(dx, dy, radius_m, px_w, px_h).reshape(m, -1)
-
-        # Pad the tile bounding window so every point's circular neighborhood fits inside
-        r_min = int(rows.min()) - pad_r
-        r_max = int(rows.max()) + pad_r
-        c_min = int(cols.min()) - pad_c
-        c_max = int(cols.max()) + pad_c
-
-        win = Window(c_min, r_min, c_max - c_min + 1, r_max - r_min + 1)
-        block = src.read(band_indices, window=win, boundless=True, fill_value=nodata_value)
-
-        local_r = (rows - r_min)[:, None] + off_r[None, :]
-        local_c = (cols - c_min)[:, None] + off_c[None, :]
-
-        # Compute area-weighted mean per band, excluding nodata pixels
-        for b_idx, name in enumerate(band_names):
-            patch = block[b_idx, local_r, local_c].astype(np.float64)
-            valid = (patch != nodata_value) & np.isfinite(patch)
-            if has_extra_nodata:
-                valid &= (patch != src_nodata)
-
-            w_valid = np.where(valid, weights, 0.0)
-            w_sum = w_valid.sum(axis=1)
-            val_sum = (np.where(valid, patch, 0.0) * w_valid).sum(axis=1)
-
-            means = np.full(m, nodata_value, dtype=np.float64)
-            has_data = w_sum > 0.0
-            if round_output:
-                means[has_data] = np.rint(val_sum[has_data] / w_sum[has_data])
-            else:
-                means[has_data] = val_sum[has_data] / w_sum[has_data]
-
-            results[name][start:end] = means.astype(out_dtype)
+        results[name] = means.astype(out_dtype)
 
     return results
 
-#### PREPARE RASTER COVARIATES
+#### SPATIALLY JOIN GRIDS AND PARTITION SAMPLE POINTS
 ####____________________________________________________
-
-# Set VRT configuration
-vrt_options = gdal.BuildVRTOptions(resampleAlg='bilinear', resolution='highest')
-
-# Define raster paths for environmental covariates
-env_sources = {
-    'coast': '/vsigs/akveg-data/covariates_v20240711/CoastDist_10m_3338.tif',
-    'stream': '/vsigs/akveg-data/covariates_v20240711/StreamDist_10m_3338.tif',
-    'river': '/vsigs/akveg-data/covariates_v20240711/RiverDist_10m_3338.tif',
-    'wetness': '/vsigs/akveg-data/covariates_v20240711/Wetness_10m_3338.tif',
-    'elevation': '/vsigs/akveg-data/covariates_v20240711/Elevation_10m_3338.tif',
-    'exposure': '/vsigs/akveg-data/covariates_v20240711/Exposure_10m_3338.tif',
-    'heatload': '/vsigs/akveg-data/covariates_v20240711/HeatLoad_10m_3338.tif',
-    'position': '/vsigs/akveg-data/covariates_v20240711/Position_10m_3338.tif',
-    'aspect': '/vsigs/akveg-data/covariates_v20240711/RadiationAspect_10m_3338.tif',
-    'relief': '/vsigs/akveg-data/covariates_v20240711/Relief_10m_3338.tif',
-    'roughness': '/vsigs/akveg-data/covariates_v20240711/Roughness_10m_3338.tif',
-    'slope': '/vsigs/akveg-data/covariates_v20240711/Slope_10m_3338.tif',
-    'summer': '/vsigs/akveg-data/covariates_v20260118/SummerWarmth_2006_2015_10m_3338.tif',
-    'january': '/vsigs/akveg-data/covariates_v20260118/JanuaryMinimum_2006_2015_10m_3338.tif',
-    'precip': '/vsigs/akveg-data/covariates_v20260118/Precipitation_2006_2015_10m_3338.tif'
-}
-
-# Define raster paths for S1 and S2 tiles
-print('Compiling GCS network paths...')
-s1_paths = get_vsi_paths('akveg-data', 's1_2022_v20230326/', storage_client)
-s2_seasonal_paths = get_vsi_paths('akveg-data', 's2_sr_2019_2023_gMedian_v20240713d/', storage_client)
-s2_median_paths = get_vsi_paths('akveg-data', 's2_sr_2019_2023_median_v20240724/', storage_client)
-
-# Build virtual raster for S1 seasonal covariates if not already present
-if not os.path.exists(s1_seasonal_vrt):
-    print('Building virtual raster for S1 covariates...')
-    start_time = time.time()
-    vrt_ds = gdal.BuildVRT(s1_seasonal_vrt, s1_paths, options=vrt_options)
-    vrt_ds = None
-    end_timing(start_time)
-
-# Build virtual raster for S2 seasonal covariates if not already present
-if not os.path.exists(s2_seasonal_vrt):
-    print('Building virtual raster for S2 seasonal covariates...')
-    start_time = time.time()
-    vrt_ds = gdal.BuildVRT(s2_seasonal_vrt, s2_seasonal_paths, options=vrt_options)
-    vrt_ds = None
-    end_timing(start_time)
-
-# Build virtual raster for S2 median covariates if not already present
-if not os.path.exists(s2_median_vrt):
-    print('Building virtual raster for S2 median covariates...')
-    start_time = time.time()
-    vrt_ds = gdal.BuildVRT(s2_median_vrt, s2_median_paths, options=vrt_options)
-    vrt_ds = None
-    end_timing(start_time)
-
-#### LOAD, SPATIALLY JOIN VALIDATION GRID, AND SORT SAMPLE POINTS
-####____________________________________________________
-
-# Start timing for point loading, validation join, and spatial tiling
-print(f'Loading sample points from {sample_geopackage}...')
+print(f'Loading sample points...')
 start_time = time.time()
 
-# Read sample point data and 100 km validation grid layer
+# Read sample point data, 100 km validation grid, and 10 km processing grid
 sample_data = gpd.read_file(sample_geopackage, layer=sample_layer, engine='pyogrio', use_arrow=True)
 validation_grid = gpd.read_file(
     region_geopackage,
@@ -291,249 +213,127 @@ validation_grid = gpd.read_file(
     engine='pyogrio',
     use_arrow=True
 ).rename(columns={'grid_code': 'valid_code'})
+grid_data = gpd.read_file(
+    region_geopackage,
+    layer=grid_layer,
+    columns=['grid_code'],
+    engine='pyogrio',
+    use_arrow=True
+)
 
-# Spatially join sample points to 100 km validation grid and drop any boundary duplicates
+# Spatially join sample points to 100 km validation grid and drop boundary duplicates
 print('Joining sample points to 100 km validation grid...')
 sample_data = gpd.sjoin(sample_data, validation_grid, how='inner', predicate='intersects')
-sample_data = sample_data[~sample_data.index.duplicated(keep='first')].reset_index(drop=True)
-del validation_grid
+sample_data = (sample_data[~sample_data.index.duplicated(keep='first')]
+               .drop(columns=['index_right']).reset_index(drop=True))
 
-# Assign a unique 1-based integer ID per valid_code for StratifiedGroupKFold
+# Assign global 1-based integer ID per valid_code
 valid_ids, _ = pd.factorize(sample_data['valid_code'], sort=True)
+sample_data['valid'] = (valid_ids + 1).astype(np.int16)
 
-# Drop geometry field and cast coordinate, target, and validation columns
+# Spatially join sample points to 10 km processing grid and drop boundary duplicates
+print('Joining sample points to 10 km processing grid...')
+sample_data = gpd.sjoin(sample_data, grid_data, how='inner', predicate='intersects')
+sample_data = (sample_data[~sample_data.index.duplicated(keep='first')]
+               .drop(columns=['index_right']).reset_index(drop=True))
+
+# Drop geometry field and cast coordinate, target, and grid columns
 sample_data = pd.DataFrame({
+    'grid_code': sample_data['grid_code'].astype(str),
     'water_regime': sample_data['water_regime'].astype(np.int16),
     'valid_code': sample_data['valid_code'].astype(str),
-    'valid': (valid_ids + 1).astype(np.int16),
+    'valid': sample_data['valid'].astype(np.int16),
     'cent_x': sample_data['cent_x'].astype(np.float64),
     'cent_y': sample_data['cent_y'].astype(np.float64)
 })
-del valid_ids
 
-# Assign 10 km spatial tile IDs and sort points so each tile is contiguous
-print('Spatially sorting sample points into 10 km tiles...')
-sample_data['_tile_x'] = (sample_data['cent_x'] // tile_size_m).astype(np.int32)
-sample_data['_tile_y'] = (sample_data['cent_y'] // tile_size_m).astype(np.int32)
-sample_data = sample_data.sort_values(['_tile_y', '_tile_x']).reset_index(drop=True)
-
-# Pre-compute contiguous (start, end) index slices for each 10 km tile
-tile_groups = sample_data.groupby(['_tile_y', '_tile_x'], sort=False).indices
-tile_slices = [(int(idx_arr[0]), int(idx_arr[-1]) + 1) for idx_arr in tile_groups.values()]
-sample_data = sample_data.drop(columns=['_tile_x', '_tile_y'])
-
-# Extract 1D coordinate arrays for fast vectorized extraction
-xs = sample_data['cent_x'].to_numpy()
-ys = sample_data['cent_y'].to_numpy()
-n_points = len(xs)
-print(f'Loaded {n_points:,} points across {len(tile_slices):,} 10 km tiles and {sample_data["valid"].nunique():,} validation blocks.')
+# Partition populated 10 km blocks across processors
+all_grids = sorted(sample_data['grid_code'].unique().tolist())
+grid_chunks = np.array_split(all_grids, processors)
+grid_list = grid_chunks[processor - 1].tolist()
 end_timing(start_time)
 
-#### EXTRACT SINGLE-BAND ENVIRONMENTAL COVARIATES
+#### EXTRACT COVARIATES PER 10 KM BLOCK AND EXPORT TO PARQUET
 ####____________________________________________________
 
-# Start timing for environmental covariate extraction
-print(f'Extracting environmental covariates ({buffer_radius_m:g} m area-weighted mean)...')
-start_time = time.time()
+# Extract covariates and export one parquet file per 10 km block
+grid_count = 1
+for grid in grid_list:
+    # Define local file paths
+    covariate_input = os.path.join(covariate_folder, f'{grid}_10m_3338.tif')
+    output_name = f'water_regime_covariates_{grid}_3338.parquet'
+    sample_output = os.path.join(tile_folder, output_name)
 
-# Initialize dictionary to hold extracted 1D numpy arrays
-extracted = {}
+    # Define GCS paths for the covariate input and parquet output
+    covariate_gcs_input = f'{gcs_covariate_base}/{grid}_10m_3338.tif'
+    final_gcs_output = f'{gcs_output_base}/{output_name}'
 
-# Extract each environmental covariate raster using padded 10 km windowed reads
-for name in predictor_env:
-    with rasterio.open(env_sources[name]) as src:
-        extracted[name] = extract_weighted_means(
-            src, [1], [name], xs, ys, tile_slices,
-            buffer_radius_m, nodata_value, output_dtype
-        )[name]
-end_timing(start_time)
+    # Run extraction if output parquet does not already exist in GCS
+    if not gcs_blob_exists(final_gcs_output, storage_client):
+        if not gcs_blob_exists(covariate_gcs_input, storage_client):
+            print(f'Covariate raster for {grid} does not exist; skipping.')
+            print('----------')
+            continue
+        print(f'Extracting covariates for {grid} ({grid_count} of {len(grid_list)})...')
+        iteration_start = time.time()
 
-#### EXTRACT SENTINEL-1 COVARIATES
-####____________________________________________________
+        # Download covariate raster from Google Cloud Storage
+        download_from_gcs(covariate_gcs_input, covariate_input, storage_client)
 
-# Start timing for Sentinel-1 covariate extraction
-print(f'Extracting Sentinel-1 seasonal covariates ({buffer_radius_m:g} m area-weighted mean)...')
-start_time = time.time()
+        # Subset the sample data to the processing block and reset index for pd.concat alignment
+        block_data = sample_data.loc[sample_data['grid_code'] == grid].reset_index(drop=True)
+        tx = block_data['cent_x'].to_numpy()
+        ty = block_data['cent_y'].to_numpy()
 
-# Define band names for S1 data
-s1_translation = {
-    'VH_p50_grow_asc': 's1_1_vha',
-    'VH_p50_fall_asc': 's1_2_vha',
-    'VH_p50_froz_asc': 's1_3_vha',
-    'VV_p50_grow_asc': 's1_1_vva',
-    'VV_p50_fall_asc': 's1_2_vva',
-    'VV_p50_froz_asc': 's1_3_vva',
-    'VH_p50_grow_desc': 's1_1_vhd',
-    'VH_p50_fall_desc': 's1_2_vhd',
-    'VH_p50_froz_desc': 's1_3_vhd',
-    'VV_p50_grow_desc': 's1_1_vvd',
-    'VV_p50_fall_desc': 's1_2_vvd',
-    'VV_p50_froz_desc': 's1_3_vvd'
-}
+        # Open local covariate raster, verify bands, and extract area-weighted means
+        with rasterio.open(covariate_input) as covariate_raster:
+            band_names = covariate_raster.descriptions
+            missing_bands = [band for band in predictor_all if band not in band_names]
+            if missing_bands:
+                raise ValueError(f'\tError in {grid}: Raster missing required bands: {missing_bands}')
 
-# Read Sentinel-1 band descriptions from the first tile
-with rasterio.open(s1_paths[0]) as s1_meta:
-    s1_descriptions = s1_meta.descriptions
+            band_indices = [band_names.index(band) + 1 for band in predictor_all]
+            extracted = extract_weighted_means(
+                covariate_raster, band_indices, predictor_all, tx, ty,
+                buffer_radius_m, nodata_value, output_dtype
+            )
 
-# Map valid Sentinel-1 band indices to standardized covariate names
-s1_band_indices = [i for i, b in enumerate(s1_descriptions, start=1) if b]
-s1_band_names = [s1_translation.get(b, b) for b in s1_descriptions if b]
+        # Remove downloaded covariate raster even if extraction fails
+        if os.path.exists(covariate_input):
+            os.remove(covariate_input)
 
-# Extract all Sentinel-1 bands per padded 10 km tile window
-with rasterio.open(s1_seasonal_vrt) as s1_src:
-    s1_stack = extract_weighted_means(
-        s1_src, s1_band_indices, s1_band_names, xs, ys, tile_slices,
-        buffer_radius_m, nodata_value, output_dtype
-    )
+        # Assemble covariate dataframe
+        covariate_data = pd.DataFrame({col: extracted[col] for col in predictor_all})
+        export_data = pd.concat([block_data, covariate_data], axis=1)
 
-# Cross-fill ascending and descending nodata values
-for season in ['1', '2', '3']:
-    for pol in ['vh', 'vv']:
-        asc_name, desc_name = f's1_{season}_{pol}a', f's1_{season}_{pol}d'
-        if asc_name in s1_stack and desc_name in s1_stack:
-            extracted[asc_name] = np.where(s1_stack[asc_name] == nodata_value, s1_stack[desc_name], s1_stack[asc_name])
-            extracted[desc_name] = np.where(s1_stack[desc_name] == nodata_value, s1_stack[asc_name], s1_stack[desc_name])
-        else:
-            if asc_name in s1_stack:
-                extracted[asc_name] = s1_stack[asc_name]
-            if desc_name in s1_stack:
-                extracted[desc_name] = s1_stack[desc_name]
-del s1_stack
-end_timing(start_time)
+        # Drop rows with any nodata (-32768) or NaN values across covariates
+        valid_mask = (~(export_data[predictor_all] == nodata_value).any(axis=1)
+                      & ~export_data[predictor_all].isna().any(axis=1))
+        export_data = export_data.loc[valid_mask].reset_index(drop=True)
 
-#### EXTRACT SENTINEL-2 COVARIATES AND INDICES
-####____________________________________________________
+        # Export to parquet file
+        export_data.to_parquet(sample_output, engine='pyarrow', compression='snappy', index=False)
 
-# Start timing for Sentinel-2 median backup extraction
-print(f'Extracting Sentinel-2 median backup covariates ({buffer_radius_m:g} m area-weighted mean)...')
-start_time = time.time()
+        # Upload to Google Cloud Storage
+        upload_to_gcs(sample_output, final_gcs_output, storage_client)
 
-# Define base names for S2 data
-base_s2_bands = ['blue', 'green', 'red', 'redge1', 'redge2',
-                 'redge3', 'nir', 'redge4', 'swir1', 'swir2']
+        # Remove block file
+        if os.path.exists(sample_output):
+            os.remove(sample_output)
+        end_timing(iteration_start)
+    else:
+        print(f'Parquet for {grid} ({grid_count} of {len(grid_list)}) already exists.')
+        print('----------')
 
-# Define band names for S2 backup
-s2_median_translation = {
-    'B2': 's2_blue',
-    'B3': 's2_green',
-    'B4': 's2_red',
-    'B5': 's2_redge1',
-    'B6': 's2_redge2',
-    'B7': 's2_redge3',
-    'B8': 's2_nir',
-    'B8A': 's2_redge4',
-    'B11': 's2_swir1',
-    'B12': 's2_swir2'
-}
+    # Increase grid count
+    grid_count += 1
 
-# Read Sentinel-2 median band descriptions from the first tile
-with rasterio.open(s2_median_paths[0]) as s2_med_meta:
-    s2_backup_descriptions = s2_med_meta.descriptions
-
-# Map valid Sentinel-2 median band indices to standardized names
-s2_med_indices = [i for i, b in enumerate(s2_backup_descriptions, start=1) if b]
-s2_med_names = [s2_median_translation.get(b, b) for b in s2_backup_descriptions if b]
-
-# Extract all Sentinel-2 median backup bands per padded 10 km tile window
-with rasterio.open(s2_median_vrt) as s2_med_src:
-    s2_backup_stack = extract_weighted_means(
-        s2_med_src, s2_med_indices, s2_med_names, xs, ys, tile_slices,
-        buffer_radius_m, nodata_value, output_dtype
-    )
-end_timing(start_time)
-
-# Start timing for Sentinel-2 seasonal extraction
-print(f'Extracting Sentinel-2 seasonal covariates ({buffer_radius_m:g} m area-weighted mean)...')
-start_time = time.time()
-
-# Read Sentinel-2 seasonal band descriptions from the first tile
-with rasterio.open(s2_seasonal_paths[0]) as s2_seas_meta:
-    s2_seasonal_descriptions = s2_seas_meta.descriptions
-
-# Standardize Sentinel-2 seasonal band names and map to band indices
-s2_map = {}
-for i, band in enumerate(s2_seasonal_descriptions, start=1):
-    if band:
-        std_band = (
-            band.replace('rededge', 'redge')
-                .replace('s2_seas1spring_', 's2_1_')
-                .replace('s2_seas2earlySummer_', 's2_2_')
-                .replace('s2_seas3midSummer_', 's2_3_')
-                .replace('s2_seas4lateSummer_', 's2_4_')
-                .replace('s2_seas5fall_', 's2_5_')
-        )
-        s2_map[std_band] = i
-
-# Extract ordered lists of Sentinel-2 seasonal band names and indices
-s2_seas_names = list(s2_map.keys())
-s2_seas_indices = [s2_map[name] for name in s2_seas_names]
-
-# Extract all Sentinel-2 seasonal bands per padded 10 km tile window
-with rasterio.open(s2_seasonal_vrt) as s2_seas_src:
-    s2_seas_raw = extract_weighted_means(
-        s2_seas_src, s2_seas_indices, s2_seas_names, xs, ys, tile_slices,
-        buffer_radius_m, nodata_value, output_dtype
-    )
-
-# Fill seasonal nodata with growing-season median and compute spectral indices
-print('Filling S2 gaps and computing spectral indices...')
-for season in range(1, 6):
-    # Initialize dictionary for current season's gap-filled bands
-    s2_stack = {}
-    for band in base_s2_bands:
-        # Build seasonal and backup band names
-        name_seasonal = f's2_{season}_{band}'
-        name_backup = f's2_{band}'
-
-        # Retrieve seasonal and backup arrays and fill nodata gaps
-        s2_data = s2_seas_raw.get(name_seasonal, np.full(n_points, nodata_value, dtype=output_dtype))
-        s2_backup_data = s2_backup_stack.get(name_backup, np.full(n_points, nodata_value, dtype=output_dtype))
-        s2_filled = np.where(s2_data == nodata_value, s2_backup_data, s2_data)
-
-        # Store gap-filled band for index calculation and final output
-        s2_stack[band] = s2_filled
-        extracted[name_seasonal] = s2_filled
-
-    # Compute normalized difference indices
-    extracted[f's2_{season}_nbr'] = calc_normalized_index(s2_stack['nir'], s2_stack['swir2'])
-    extracted[f's2_{season}_ngrdi'] = calc_normalized_index(s2_stack['green'], s2_stack['red'])
-    extracted[f's2_{season}_ndmi'] = calc_normalized_index(s2_stack['nir'], s2_stack['swir1'])
-    extracted[f's2_{season}_ndsi'] = calc_normalized_index(s2_stack['green'], s2_stack['swir1'])
-    extracted[f's2_{season}_ndvi'] = calc_normalized_index(s2_stack['nir'], s2_stack['red'])
-    extracted[f's2_{season}_ndwi'] = calc_normalized_index(s2_stack['green'], s2_stack['nir'])
-
-# Clear raw Sentinel-2 dictionaries from memory and stop timing
-del s2_seas_raw, s2_backup_stack
-end_timing(start_time)
-
-#### COMBINE, FILTER, AND EXPORT TO PARQUET
-####____________________________________________________
-
-# Start timing for final assembly and export
-print('Combining covariates and exporting to Parquet...')
-start_time = time.time()
-
-# Assemble covariate DataFrame in canonical predictor_all order
-covariate_data = pd.DataFrame({col: extracted[col] for col in predictor_all})
-del extracted
-
-# Concatenate with point attributes
-export_data = pd.concat([sample_data, covariate_data], axis=1)
-del sample_data, covariate_data
-
-# Drop rows with any nodata (-32768) or NaN values across covariates
-valid_mask = ~(export_data[predictor_all] == nodata_value).any(axis=1) & ~export_data[predictor_all].isna().any(axis=1)
-dropped = int((~valid_mask).sum())
-export_data = export_data.loc[valid_mask].reset_index(drop=True)
-print(f'Retained {len(export_data):,} / {n_points:,} points ({dropped:,} dropped due to nodata).')
-
-# Export to Parquet using pyarrow
-export_data.to_parquet(sample_output, engine='pyarrow', compression='snappy', index=False)
-end_timing(start_time)
-print(f'Completed: {sample_output}')
-
-# Upload Parquet file to Google Cloud Storage
-print('Uploading covariate parquet to Google Cloud...')
-start_time = time.time()
-upload_to_gcs(sample_output, final_gcs_output, storage_client)
-end_timing(start_time)
+# Create finished file
+print('Writing final output message...')
+finished_output = os.path.join(tile_folder, f'{processor:02d}_Finished.txt')
+with open(finished_output, 'w') as file:
+    file.write('finished')
+final_gcs_output = f'{gcs_output_base}/{processor:02d}_Finished.txt'
+upload_to_gcs(finished_output, final_gcs_output, storage_client)
+os.remove(finished_output)
+print('Processing finished.')

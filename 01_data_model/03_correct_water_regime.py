@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # Prepare NWI water regime
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-20
+# Last Updated: 2026-12-23
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: "Prepare NWI water regime" extracts the water regime code as the last capitalized letter in the NWI 'ATTRIBUTE' field and converts the water regimes to a raster.
 # ---------------------------------------------------------------------------
@@ -55,6 +55,9 @@ area_input = os.path.join(region_folder, 'alaska_domain_v2p1_10m_3338.tif')
 type_input = os.path.join(ancillary_folder, 'types_10m_3338.tif')
 year_input = os.path.join(source_folder, 'nwi_year_10m_3338.tif')
 bioclim_input = os.path.join(ancillary_folder, 'AlaskaYukon_VegetationRegions_10m_3338.tif')
+surwater_input = os.path.join(ancillary_folder, 'water_cvr_10m_3338.tif')
+dwwater_input = os.path.join(ancillary_folder, 'dw_water_10m_3338.tif')
+tidal_input = os.path.join(ancillary_folder, 'range_coast_10m_3338.tif')
 
 # Define intermediate files
 vrt_intermediate = os.path.join(source_folder, 'water_regime_int_10m_3338.vrt')
@@ -88,38 +91,39 @@ regime_metadata = {
 }
 
 # Define AKVEG non-wetland types
-mesic_types = np.array(
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
-     11, 12, 13, 14, 15, 16,
-     53, 54, 55, 61, 62, 63, 64, 65, 66, 71, 72,
-     101, 102, 103,
-     111, 112, 113, 114, 115, 116, 117, 118, 119, 120,
-     131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141,
-     151, 152, 153, 154, 155, 161, 162, 163,
-     171, 172, 173, 174, 175, 181, 182, 183, 184, 185, 186,
-     194, 195,
-     281, 282, 283, 284, 291, 292, 293, 294,
-     994, 995, 996, 997])
+mesic_types = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+    11, 12, 13, 14, 15, 16,
+    53, 54, 55, 61, 62, 63, 64, 65, 71, 72,
+    101, 102, 103,
+    111, 112, 113, 114, 115, 116, 117, 118, 119, 120,
+    131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141,
+    151, 152, 153, 154, 155, 161, 162, 163,
+    171, 172, 173, 174, 175, 181, 182, 183, 184, 185, 186,
+    194, 195,
+    281, 282, 283, 284, 291, 292, 293, 294, 997
+]
 
 # Define AKVEG wetland types
-wet_types = np.array(
-    [31, 32, 33, 34, 43, 44,
-     73, 74, 75, 76, 81, 82, 83,
-     91, 92, 93, 94, 95,
-     201, 202, 203, 204, 205, 206, 207,
-     211, 215, 216, 217, 225, 226, 227, 228,
-     241, 242, 243, 244, 261, 262, 263, 264,
-     305, 306, 316, 321, 322,
-     994, 995, 996, 998]
-)
+wet_types = [
+    31, 32, 33, 34, 43, 44,
+    73, 74, 75, 76, 81, 82, 83,
+    91, 92, 93, 94, 95,
+    201, 202, 203, 204, 205, 206, 207,
+    211, 215, 216, 217, 225, 226, 227, 228,
+    241, 242, 243, 244, 252, 254, 261, 262, 263, 264,
+    305, 306, 321, 322, 998
+]
 
-# Build boolean lookup table marking only specified mesic_types as True
-mesic_lut = np.zeros(1000, dtype=bool)
-mesic_lut[mesic_types] = True
+# Define AKVEG floodplain types
+flood_types = [
+    21, 22, 23, 24, 84, 85, 86, 87, 88, 104, 105, 106,
+    212, 213, 214, 221, 222, 223, 224,
+    311, 312, 313, 314, 315
+]
 
-# Build boolean lookup table marking only specified wet_types as True
-wet_lut = np.zeros(1000, dtype=bool)
-wet_lut[wet_types] = True
+# Define AKVEG omit types
+omit_types = [994, 995, 996, 999]
 
 #### DOWNLOAD RASTER TILES AND PREPARE VRT
 ####____________________________________________________
@@ -199,10 +203,13 @@ if not os.path.exists(regime_corrected):
     })
 
     # Prepare raster data
+    regime_raster = rasterio.open(vrt_intermediate)
     type_raster = rasterio.open(type_input)
     year_raster = rasterio.open(year_input)
     bioclim_raster = rasterio.open(bioclim_input)
-    regime_raster = rasterio.open(vrt_intermediate)
+    surwater_raster = rasterio.open(surwater_input)
+    dwwater_raster = rasterio.open(dwwater_input)
+    tidal_raster = rasterio.open(tidal_input)
 
     # Correct NWI water regime
     with rasterio.open(regime_corrected, 'w', **output_profile) as dst:
@@ -227,37 +234,140 @@ if not os.path.exists(regime_corrected):
             window_bounds = rasterio.windows.bounds(window, area_raster.transform)
 
             # Load raster blocks
+            regime_block = read_raster_block(regime_raster, window_bounds)
             type_block = read_raster_block(type_raster, window_bounds)
             year_block = read_raster_block(year_raster, window_bounds)
             bioclim_block = read_raster_block(bioclim_raster, window_bounds)
-            regime_block = read_raster_block(regime_raster, window_bounds)
-
-            # Remove mesic types using Boolean lookup table
-            mesic_excluded = (type_block >= 0) & (type_block < 1000)
-            mesic_excluded[mesic_excluded] = mesic_lut[type_block[mesic_excluded]]
-            raster_block = np.where(
-                (regime_block != 0) & mesic_excluded,
-                nodata_value, regime_block)
-
-            # Remove wet types using Boolean lookup table
-            wet_excluded = (type_block >= 0) & (type_block < 1000)
-            wet_excluded[wet_excluded] = wet_lut[type_block[wet_excluded]]
-            raster_block = np.where(
-                (raster_block == 0) & wet_excluded,
-                nodata_value, raster_block)
-
-            # Remove image years prior to 2013
-            raster_block = np.where(year_block >= 2013, raster_block, nodata_value)
-
-            # Omit rare water regimes
-            raster_block = np.where(
-                (raster_block == 7) | (raster_block == 9)
-                | (raster_block == 10) | (raster_block == 15),
-                nodata_value, raster_block)
+            surwater_block = read_raster_block(surwater_raster, window_bounds)
+            dwwater_block = read_raster_block(dwwater_raster, window_bounds)
+            tidal_block = read_raster_block(tidal_raster, window_bounds)
 
             # Merge rare water regimes
-            raster_block = np.where(raster_block == 12, 11, raster_block)
-            raster_block = np.where(raster_block == 17, 16, raster_block)
+            regime_block = np.where(regime_block == 12, 11, regime_block)
+            regime_block = np.where(regime_block == 17, 16, regime_block)
+            regime_block = np.where(regime_block == 19, 11, regime_block)
+
+            # Initialize output block as nodata
+            raster_block = np.full(regime_block.shape, nodata_value, dtype='int8')
+
+            # Re-assign A freshwater temporarily flooded (riverine)
+            raster_block = np.where(
+                (raster_block == nodata_value)
+                & (np.isin(type_block, flood_types))
+                & (dwwater_block < 5) & (surwater_block == 0)
+                & (tidal_block != 1),
+                1, raster_block)
+
+            # Constrain and re-assign C freshwater seasonally flooded (mineral/riverine)
+            raster_block = np.where(
+                (raster_block == nodata_value)
+                & ((regime_block == 3) | (np.isin(type_block, flood_types)))
+                & (~np.isin(type_block, [91, 92, 93, 94, 95, 201, 202, 203, 204, 205, 206, 207,
+                                         216, 217, 252, 254, 256, 261, 262, 263, 264, 272, 274]))
+                & (((dwwater_block >= 5) & (surwater_block == 0))
+                   | ((surwater_block > 0) & (surwater_block < 50)))
+                & (tidal_block != 1),
+                3, raster_block)
+
+            # Constrain and re-assign B seasonally saturated
+            raster_block = np.where(
+                (raster_block == nodata_value)
+                & ((regime_block == 2) | (np.isin(type_block, [272, 274])))
+                & (~np.isin(type_block, [205, 252, 254]))
+                & (surwater_block == 0)
+                & (tidal_block != 1),
+                2, raster_block)
+
+            # Constrain and re-assign D continuously saturated
+            raster_block = np.where(
+                (raster_block == nodata_value)
+                & ((regime_block == 4) | (np.isin(type_block, [205, 252, 254])))
+                & (~np.isin(type_block, [272, 274]))
+                & (surwater_block < 5)
+                & (tidal_block != 1),
+                4, raster_block)
+
+            # Constrain and re-assign E seasonally flooded/saturated
+            raster_block = np.where(
+                (raster_block == nodata_value) & ((regime_block == 5)
+                 | ((regime_block == 3)
+                    & (np.isin(type_block, [91, 92, 93, 94, 95, 201, 202, 203, 204, 205, 206, 207,
+                                            216, 217, 252, 254, 256, 261, 262, 263, 264, 272, 274]))))
+                & ((surwater_block >= 5) & (surwater_block < 50))
+                & (tidal_block != 1),
+                5, raster_block)
+
+            # Constrain F semipermanently flooded
+            raster_block = np.where(
+                (raster_block == nodata_value) & (regime_block == 6)
+                & ((surwater_block >= 50) & (surwater_block < 100))
+                & (tidal_block != 1),
+                6, raster_block)
+
+            # Constrain and re-assign H permanently flooded
+            raster_block = np.where(
+                (raster_block == nodata_value) & ((regime_block == 8) | (bioclim_block == 1))
+                & (surwater_block == 100)
+                & (tidal_block != 1),
+                8, raster_block)
+
+            # Constrain and re-assign L subtidal
+            raster_block = np.where(
+                (raster_block == nodata_value) & ((regime_block == 11) | (bioclim_block == 1))
+                & (surwater_block == 100) & (dwwater_block == 100)
+                & (tidal_block == 1),
+                11, raster_block)
+
+            # Constrain N tidal regularly flooded
+            raster_block = np.where(
+                (raster_block == nodata_value)
+                & (regime_block == 13) & ((dwwater_block >= 5) & (dwwater_block < 100))
+                & (tidal_block == 1),
+                13, raster_block)
+
+            # Constrain P tidal irregularly flooded
+            raster_block = np.where(
+                (raster_block == nodata_value)
+                & (regime_block == 14) & (dwwater_block < 5)
+                & (tidal_block == 1),
+                14, raster_block)
+
+            # Constrain R freshwater-tidal seasonally flooded
+            raster_block = np.where(
+                (raster_block == nodata_value)
+                & (regime_block == 16) & ((surwater_block > 0) & (surwater_block < 50))
+                & (tidal_block == 1),
+                16, raster_block)
+
+            # Constrain T freshwater-tidal semipermanently flooded
+            raster_block = np.where(
+                (raster_block == nodata_value) & (regime_block == 18)
+                & ((surwater_block >= 50) & (surwater_block < 100))
+                & (tidal_block == 1),
+                18, raster_block)
+
+            # Assign X non-wetland
+            raster_block = np.where(
+                (raster_block == nodata_value) & (regime_block == 0),
+                0, raster_block)
+
+            # Remove image years prior to 2013 (except 2002 data in the northern Arctic)
+            raster_block = np.where(
+                (year_block >= 2013) | ((year_block == 2002) & (bioclim_block == 1)),
+                raster_block, nodata_value)
+
+            # Remove mesic types from water regimes
+            raster_block = np.where(
+                (raster_block != 0) & (np.isin(type_block, mesic_types + omit_types)),
+                nodata_value, raster_block)
+
+            # Remove wet, floodplain, and tussock types from non-wetland
+            exclude_types = wet_types + flood_types + [272, 274] + omit_types
+            raster_block = np.where(
+                (raster_block == 0)
+                & ((surwater_block > 0)
+                   | (np.isin(type_block, exclude_types))),
+                nodata_value, raster_block)
 
             # Enforce study area boundary
             raster_block = np.where(area_block == 1, raster_block, nodata_value)
@@ -270,7 +380,8 @@ if not os.path.exists(regime_corrected):
     end_timing(start_time)
 
     # Close rasters
-    for raster in [area_raster, type_raster, year_raster, bioclim_raster, regime_raster]:
+    for raster in [area_raster, regime_raster, type_raster, year_raster, bioclim_raster,
+                   surwater_raster, dwwater_raster, tidal_raster]:
         raster.close()
 
 #### CONVERT NWI WATER REGIME TO COG

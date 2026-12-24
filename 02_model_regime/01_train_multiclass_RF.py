@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # Train and validate random forest multiclassification
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-20
+# Last Updated: 2026-12-23
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: 'Train and validate random forest multiclassification' trains, exports, and validates a random forest classifier for NWI water regime classes using 100 km spatial block cross-validation.
 # ---------------------------------------------------------------------------
@@ -27,13 +27,13 @@ drive = 'C:/'
 root_folder = 'ACCS_Work'
 
 # Define folder structure
-project_folder = os.path.join(drive, root_folder, 'Projects/VegetationEcology/AKVEG_Map/Data')
-wetlands_folder = os.path.join(project_folder, 'data_input/surficial_wetlands')
+project_folder = os.path.join(drive, root_folder, 'Projects/VegetationEcology/AKVEG_Map/data')
+sample_folder = os.path.join(project_folder, 'data_input/surficial_wetlands/sample_data')
 model_folder = os.path.join(project_folder,
                             'data_output/surficial_data/water_regime_20261220/model_results')
 
 # Define input file
-training_parquet = os.path.join(wetlands_folder, 'water_regime_covariates_3338.parquet')
+training_parquet = os.path.join(sample_folder, 'water_regime_covariates_3338.parquet')
 
 # Define output files
 classifier_output = os.path.join(model_folder, 'water_regime_classifier.joblib')
@@ -75,9 +75,33 @@ obs_class = 'water_regime'
 validation_col = 'valid'
 coord_cols = ['cent_x', 'cent_y']
 
+# Define Cowardin water regime metadata -- value: (regime_code, regime_type, regime_name)
+regime_metadata = {
+    0:  ('X', 'Non-wetland', 'Non-wetland'),
+    1:  ('A', 'Freshwater', 'Temporarily Flooded'),
+    2:  ('B', 'Freshwater', 'Seasonally Saturated'),
+    3:  ('C', 'Freshwater', 'Seasonally Flooded'),
+    4:  ('D', 'Freshwater', 'Continuously Saturated'),
+    5:  ('E', 'Freshwater', 'Seasonally Flooded/Saturated'),
+    6:  ('F', 'Freshwater', 'Semipermanently Flooded'),
+    7:  ('G', 'Freshwater', 'Intermittently Exposed'),
+    8:  ('H', 'Freshwater', 'Permanently Flooded'),
+    9:  ('J', 'Freshwater', 'Intermittently Flooded'),
+    10: ('K', 'Freshwater', 'Artificially Flooded'),
+    11: ('L', 'Saltwater Tidal', 'Subtidal'),
+    12: ('M', 'Saltwater Tidal', 'Irregularly Exposed'),
+    13: ('N', 'Saltwater Tidal', 'Regularly Flooded'),
+    14: ('P', 'Saltwater Tidal', 'Irregularly Flooded'),
+    15: ('Q', 'Freshwater Tidal', 'Regularly Flooded'),
+    16: ('R', 'Freshwater Tidal', 'Seasonally Flooded'),
+    17: ('S', 'Freshwater Tidal', 'Temporarily Flooded'),
+    18: ('T', 'Freshwater Tidal', 'Semipermanently Flooded'),
+    19: ('V', 'Freshwater Tidal', 'Permanently Flooded')
+}
+
 # Create a standardized parameter set for the random forest classifier
 classifier_params = {
-    'n_estimators': 300,
+    'n_estimators': 10,
     'criterion': 'gini',
     'max_depth': 25,
     'min_samples_split': 30,
@@ -89,7 +113,7 @@ classifier_params = {
     'oob_score': False,
     'warm_start': False,
     'class_weight': None,
-    'n_jobs': 2,
+    'n_jobs': 1,
     'random_state': 314
 }
 
@@ -106,14 +130,12 @@ input_data = pd.read_parquet(training_parquet, engine='pyarrow')
 
 # Shuffle rows and reset index
 shuffled_data = shuffle(input_data, random_state=314).reset_index(drop=True)
-del input_data
 
 # Extract feature matrix, target array, and 100 km spatial block group IDs
 X_all = shuffled_data[predictor_all].to_numpy(dtype=np.float32)
 y_all = shuffled_data[obs_class].to_numpy(dtype=np.int32)
 groups_all = shuffled_data[validation_col].to_numpy(dtype=np.int32)
-meta_df = shuffled_data[coord_cols + [validation_col, obs_class]].copy()
-del shuffled_data
+meta_data = shuffled_data[coord_cols + [validation_col, obs_class]].copy()
 
 # Report dataset dimensions and unique spatial group count
 n_groups = len(np.unique(groups_all))
@@ -209,12 +231,21 @@ print('Calculating performance metrics and storing validation results...')
 start_time = time.time()
 
 # Assemble validation results and feature importance DataFrames
-outer_results = meta_df.assign(pred_class=oof_preds, outer_split_n=oof_split)
+outer_results = meta_data.assign(pred_class=oof_preds, outer_split_n=oof_split)
 importance_results = pd.concat(importance_frames, ignore_index=True)
 
-# Identify unique sorted class labels and optional human-readable names
+# Identify unique sorted class labels and map to informative Cowardin regime names
 class_labels = sorted(np.unique(y_all).tolist())
-class_names = {label: f'Water Regime {label}' for label in class_labels}
+class_names = {}
+for label in class_labels:
+    if label in regime_metadata:
+        regime_code, regime_type, regime_name = regime_metadata[label]
+        if regime_type == regime_name:
+            class_names[label] = f'{regime_code} - {regime_name}'
+        else:
+            class_names[label] = f'{regime_code} - {regime_name}, {regime_type}'
+    else:
+        class_names[label] = f'Unknown Water Regime {label}'
 
 # Generate confusion matrix
 cm = confusion_matrix(y_all, oof_preds, labels=class_labels)
@@ -232,7 +263,7 @@ with open(metrics_output, 'w', encoding='utf-8') as f:
     f.write('--- WATER REGIME MULTICLASS SPATIAL CV ACCURACY ---\n')
     f.write(f'Overall Accuracy: {round(overall_acc * 100, 1)}%\n\n')
     for i, label in enumerate(class_labels):
-        name = class_names.get(label, f'Class {label}')
+        name = class_names[label]
         recall_exp = round(recall[i] * 100, 1)
         precision_exp = round(precision[i] * 100, 1)
         f.write(f'Class {label} ({name}):\n')
