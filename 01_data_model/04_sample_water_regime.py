@@ -37,6 +37,7 @@ storage_client = storage.Client()
 # Define Google Cloud Storage paths
 gcs_base = 'gs://akveg-data/wetlands_v2p1'
 final_gcs_output = f'{gcs_base}/sample_data/water_regime_training_3338.gpkg'
+summary_gcs_output = f'{gcs_base}/sample_data/water_regime_training_3338_summary.txt'
 
 # Set root directory
 drive = '/home'
@@ -46,6 +47,7 @@ root_folder = 'twnawrocki'
 source_folder = os.path.join(drive, root_folder, 'data_input/source_data')
 sample_folder = os.path.join(drive, root_folder, 'data_input/sample_data')
 sample_geopackage = os.path.join(sample_folder, 'water_regime_training_3338.gpkg')
+summary_output = os.path.join(sample_folder, 'water_regime_training_3338_summary.txt')
 
 # Define input files
 regime_input = os.path.join(source_folder, 'water_regime_10m_3338.tif')
@@ -70,8 +72,10 @@ rng = np.random.default_rng(seed)
 print('Reading pixel counts from raster attribute table...')
 start_time = time.time()
 
-# Initialize empty counter for class counts
+# Initialize dictionaries for class counts and attribute metadata
 class_counts = {}
+class_codes = {}
+class_descriptions = {}
 
 # Read attribute table
 attribute_table = dbf.Table(attribute_input)
@@ -82,6 +86,8 @@ try:
         count = int(record['COUNT'])
         if value != nodata_value and count > 0:
             class_counts[value] = count
+            class_codes[value] = str(record['WTR_RGM']).strip()
+            class_descriptions[value] = str(record['DESCRIPT']).strip()
 finally:
     attribute_table.close()
 
@@ -92,10 +98,13 @@ if not class_counts:
 # Assign class-specific targets, skip undersized classes, and compute oversampled pixel draw probabilities
 target_counts = {}
 sample_probs = {}
+dropped_classes = {}
 for value, total_pixels in sorted(class_counts.items()):
     # Skip classes whose total pixel count cannot exceed the minimum point threshold
     if total_pixels <= target_min:
-        print(f'\tDropping value {value:>2}: only {total_pixels} pixels (<= {target_min} minimum).')
+        reason = f'only {total_pixels:,} pixels (<= {target_min:,} minimum)'
+        dropped_classes[value] = reason
+        print(f'\tDropping value {value:>2} ({class_codes.get(value, "")}): {reason}.')
         continue
 
     # Set target counts for non-wetland (0) and all wetland classes
@@ -184,12 +193,19 @@ end_timing(start_time)
 print('Applying minimum distance thinning per water regime...')
 start_time = time.time()
 
-# Prepare squared minimum distance threshold and container for thinned per-class tables
+# Prepare squared minimum distance threshold and containers for thinned per-class tables and counts
 min_dist_sq = min_dist_m ** 2
 all_dfs = []
+selected_counts = {}
 
 # Thin candidates per water regime class to enforce minimum spatial separation and retention floor
-for value in sorted(candidate_rows.keys()):
+for value in sorted(target_counts.keys()):
+    if value not in candidate_rows:
+        reason = f'0 candidate points drawn (<= {target_min:,} minimum)'
+        dropped_classes[value] = reason
+        print(f'\tDropping value {value:>2} ({class_codes.get(value, "")}): {reason}.')
+        continue
+
     target_value = target_counts[value]
 
     # Combine block-level candidate indices and randomly shuffle to avoid geographic ordering bias
@@ -235,10 +251,13 @@ for value in sorted(candidate_rows.keys()):
 
     # Drop any class that fails to exceed the minimum point count after spatial thinning
     if len(kept_idx) <= target_min:
-        print(f'\tDropping value {value:>2}: {len(kept_idx):,} <= {target_min} minimum points.')
+        reason = f'{len(kept_idx):,} points after thinning (<= {target_min:,} minimum)'
+        dropped_classes[value] = reason
+        print(f'\tDropping value {value:>2} ({class_codes.get(value, "")}): {reason}.')
         continue
 
-    # Assemble retained point coordinates and class labels into a stratum DataFrame
+    # Record retained count and assemble point coordinates and class labels into a stratum DataFrame
+    selected_counts[value] = len(kept_idx)
     kept_xs = xs[kept_idx]
     kept_ys = ys[kept_idx]
     stratum_data = pd.DataFrame({
@@ -262,7 +281,7 @@ sample_data = gpd.GeoDataFrame(
 )
 
 # Write the final training points to a local geopackage using pyogrio with Arrow acceleration
-print(f'Exporting {len(sample_data)} points...')
+print(f'Exporting {len(sample_data):,} points...')
 start_time = time.time()
 sample_data.to_file(
     sample_geopackage,
@@ -277,4 +296,58 @@ end_timing(start_time)
 print('Uploading sample data to Google Cloud...')
 start_time = time.time()
 upload_to_gcs(sample_geopackage, final_gcs_output, storage_client)
+end_timing(start_time)
+
+#### WRITE AND UPLOAD SAMPLE SUMMARY REPORT
+####____________________________________________________
+print('Writing sample summary text file...')
+start_time = time.time()
+
+# Format aligned per-class summary table by raster value and alphabetical code
+total_selected = sum(selected_counts.values())
+desc_width = max(len('Description'), max((len(class_descriptions.get(v, '')) for v in selected_counts), default=11))
+
+summary_lines = [
+    'Water Regime Training Sample Summary',
+    '====================================',
+    f'Output GeoPackage: {os.path.basename(sample_geopackage)}',
+    f'Parameters: target_nonwet={target_nonwet:,}, target_wet={target_wet:,}, '
+    f'target_min={target_min:,}, min_dist_m={min_dist_m}, seed={seed}',
+    '',
+    f'{"Value":>5}  {"Code":<4}  {"Description":<{desc_width}}  {"Points_Selected":>15}  {"Pct_of_Total":>12}',
+    f'{"-" * 5}  {"-" * 4}  {"-" * desc_width}  {"-" * 15}  {"-" * 12}',
+]
+
+for value in sorted(selected_counts.keys()):
+    pts = selected_counts[value]
+    pct = (pts / total_selected) * 100
+    code = class_codes.get(value, '')
+    desc = class_descriptions.get(value, '')
+    summary_lines.append(
+        f'{value:>5}  {code:<4}  {desc:<{desc_width}}  {pts:>15,}  {pct:>11.2f}%'
+    )
+
+summary_lines.extend([
+    f'{"-" * 5}  {"-" * 4}  {"-" * desc_width}  {"-" * 15}  {"-" * 12}',
+    f'{"Total":<{5 + 2 + 4 + 2 + desc_width}}  {total_selected:>15,}  {100.0:>11.2f}%',
+])
+
+if dropped_classes:
+    summary_lines.extend(['', 'Dropped Classes (0 points selected):'])
+    for value in sorted(dropped_classes.keys()):
+        code = class_codes.get(value, '')
+        desc = class_descriptions.get(value, '')
+        summary_lines.append(
+            f'  Value {value:>2} ({code} - {desc}): {dropped_classes[value]}'
+        )
+
+# Write summary text file locally
+with open(summary_output, 'w', encoding='utf-8') as summary_file:
+    summary_file.write('\n'.join(summary_lines) + '\n')
+end_timing(start_time)
+
+# Upload summary text file to Google Cloud Storage
+print('Uploading sample summary to Google Cloud...')
+start_time = time.time()
+upload_to_gcs(summary_output, summary_gcs_output, storage_client)
 end_timing(start_time)

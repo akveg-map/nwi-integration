@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # Train and validate random forest multiclassification
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-23
+# Last Updated: 2026-12-25
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: 'Train and validate random forest multiclassification' trains, exports, and validates a random forest classifier for NWI water regime classes using 100 km spatial block cross-validation.
 # ---------------------------------------------------------------------------
@@ -11,6 +11,9 @@
 import os
 import time
 import joblib
+import openpyxl
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.utils import get_column_letter
 import numpy as np
 import pandas as pd
 from sklearn.utils import shuffle
@@ -31,6 +34,7 @@ project_folder = os.path.join(drive, root_folder, 'Projects/VegetationEcology/AK
 sample_folder = os.path.join(project_folder, 'data_input/surficial_wetlands/sample_data')
 model_folder = os.path.join(project_folder,
                             'data_output/surficial_data/water_regime_20261220/model_results')
+os.makedirs(model_folder, exist_ok=True)
 
 # Define input file
 training_parquet = os.path.join(sample_folder, 'water_regime_covariates_3338.parquet')
@@ -40,6 +44,7 @@ classifier_output = os.path.join(model_folder, 'water_regime_classifier.joblib')
 results_output = os.path.join(model_folder, 'water_regime_results.parquet')
 importance_output = os.path.join(model_folder, 'water_regime_importances.csv')
 metrics_output = os.path.join(model_folder, 'water_regime_accuracy_metrics.txt')
+confusion_output = os.path.join(model_folder, 'water_regime_confusion_matrix.xlsx')
 
 # Define covariate sets
 predictor_env = ['coast', 'stream', 'river', 'wetness',
@@ -53,13 +58,24 @@ predictor_s2 = [f's2_{i}_{band}' for i in range(1, 6) for band in
                 ['blue', 'green', 'red', 'redge1', 'redge2', 'redge3', 'nir',
                  'redge4', 'swir1', 'swir2', 'nbr', 'ngrdi', 'ndmi', 'ndsi',
                  'ndvi', 'ndwi']]
+predictor_cvr = ['alnus', 'bderishr', 'beach', 'betshr', 'bettre', 'brotre',
+                 'dryas', 'dsalix', 'empnig', 'erivag', 'feather', 'forb', 'gramin',
+                 'halgra', 'lichen', 'mwcalama', 'ndsalix', 'neetre', 'nerishr',
+                 'picgla', 'picmar', 'picsit', 'poptre', 'populbt', 'rhoshr',
+                 'rubspe', 'sphagn', 'tsuhet', 'tsumer', 'vaculi', 'vacvit',
+                 'water', 'wetforb', 'wetsed']
+predictor_anc = ['dw_water', 'dw_flooded', 'dw_barren', 'relelev_32_10k']
+predictor_soil = ['peat_20cm', 'peat_40cm', 'permafrost_200cm']
 
 # Dynamically build predictor_all list from selected covariate sets
-predictor_names = ['env', 's1', 's2']
+predictor_names = ['env', 's1', 's2', 'cvr', 'anc', 'soil']
 predictor_map = {
     'env': predictor_env,
     's1': predictor_s1,
-    's2': predictor_s2
+    's2': predictor_s2,
+    'cvr': predictor_cvr,
+    'anc': predictor_anc,
+    'soil': predictor_soil
 }
 predictor_all = []
 for name in predictor_names:
@@ -71,7 +87,7 @@ if not predictor_all:
     raise ValueError('No valid predictor sets were provided. Exiting.')
 
 # Define target, spatial group, and coordinate field names
-obs_class = 'water_regime'
+obs_class = 'regime_value'
 validation_col = 'valid'
 coord_cols = ['cent_x', 'cent_y']
 
@@ -104,12 +120,12 @@ classifier_params = {
     'n_estimators': 10,
     'criterion': 'gini',
     'max_depth': 25,
-    'min_samples_split': 30,
-    'min_samples_leaf': 15,
+    'min_samples_split': 20,
+    'min_samples_leaf': 10,
     'min_weight_fraction_leaf': 0.0,
     'max_features': 'sqrt',
     'bootstrap': True,
-    'max_samples': 0.2,
+    'max_samples': 0.5,
     'oob_score': False,
     'warm_start': False,
     'class_weight': None,
@@ -119,6 +135,407 @@ classifier_params = {
 
 # Define spatial group cross-validation splitter
 outer_cv_splits = StratifiedGroupKFold(n_splits=10, shuffle=True, random_state=314)
+
+
+#### DEFINE FUNCTIONS
+####____________________________________________________
+
+def export_confusion_matrix_excel(cm, class_labels, class_names, regime_metadata, output_path):
+    """
+    Export a formatted confusion matrix Excel workbook with three sheets:
+      1. 'Confusion Matrix': raw counts with row/column totals, producer's accuracy,
+         user's accuracy, and overall accuracy formulas.
+      2. 'Row-Normalized (%)': observed-class percentages highlighting omission errors.
+      3. 'Class Accuracy': per-class summary table (counts, recall, precision, F1).
+    """
+    wb = openpyxl.Workbook()
+    n_classes = len(class_labels)
+
+    # Define shared formatting styles
+    header_fill = PatternFill(start_color='1E4D5C', end_color='1E4D5C', fill_type='solid')
+    sub_fill = PatternFill(start_color='2E6B7E', end_color='2E6B7E', fill_type='solid')
+    diag_fill = PatternFill(start_color='D9EFE7', end_color='D9EFE7', fill_type='solid')
+    total_fill = PatternFill(start_color='E8EFF2', end_color='E8EFF2', fill_type='solid')
+    acc_fill = PatternFill(start_color='F4F7F9', end_color='F4F7F9', fill_type='solid')
+    overall_fill = PatternFill(start_color='D6E6EE', end_color='D6E6EE', fill_type='solid')
+
+    title_font = Font(name='Calibri', size=13, bold=True, color='163A46')
+    header_font = Font(name='Calibri', size=10, bold=True, color='FFFFFF')
+    bold_font = Font(name='Calibri', size=10, bold=True, color='1F2933')
+    body_font = Font(name='Calibri', size=10, color='1F2933')
+    diag_font = Font(name='Calibri', size=10, bold=True, color='14533D')
+
+    thin_side = Side(border_style='thin', color='CFD8DC')
+    med_side = Side(border_style='medium', color='1E4D5C')
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+    total_border = Border(left=thin_side, right=thin_side, top=med_side, bottom=thin_side)
+
+    # Build concise predicted column headers (e.g., "0 (X)")
+    short_labels = []
+    for label in class_labels:
+        code = regime_metadata[label][0] if label in regime_metadata else '?'
+        short_labels.append(f'{label} ({code})')
+
+    # --- Sheet 1: Confusion Matrix (Counts) ---
+    ws_cm = wb.active
+    ws_cm.title = 'Confusion Matrix'
+
+    first_pred_col = 2
+    last_pred_col = first_pred_col + n_classes - 1
+    total_col = last_pred_col + 1
+    prod_col = last_pred_col + 2
+
+    title_row = 1
+    banner_row = 3
+    header_row = 4
+    first_data_row = 5
+    last_data_row = first_data_row + n_classes - 1
+    total_row = last_data_row + 1
+    user_row = last_data_row + 2
+
+    ws_cm.merge_cells(start_row=title_row, start_column=1, end_row=title_row, end_column=prod_col)
+    ws_cm.cell(row=title_row, column=1,
+               value='Water Regime Spatial CV Confusion Matrix (Counts)').font = title_font
+    ws_cm.row_dimensions[title_row].height = 24
+
+    ws_cm.merge_cells(start_row=banner_row, start_column=first_pred_col,
+                      end_row=banner_row, end_column=last_pred_col)
+    banner_cell = ws_cm.cell(row=banner_row, column=first_pred_col, value='Predicted Class')
+    banner_cell.font = header_font
+    banner_cell.fill = header_fill
+    banner_cell.alignment = Alignment(horizontal='center', vertical='center')
+    ws_cm.row_dimensions[banner_row].height = 22
+
+    corner_cell = ws_cm.cell(row=header_row, column=1, value='Observed Class')
+    corner_cell.font = header_font
+    corner_cell.fill = header_fill
+    corner_cell.alignment = Alignment(horizontal='left', vertical='center')
+    corner_cell.border = cell_border
+
+    for j, short_lbl in enumerate(short_labels):
+        c = ws_cm.cell(row=header_row, column=first_pred_col + j, value=short_lbl)
+        c.font = header_font
+        c.fill = sub_fill
+        c.alignment = Alignment(horizontal='center', vertical='center')
+        c.border = cell_border
+
+    for col_idx, hdr_text in [(total_col, 'Observed Total'), (prod_col, "Producer's Accuracy")]:
+        c = ws_cm.cell(row=header_row, column=col_idx, value=hdr_text)
+        c.font = header_font
+        c.fill = header_fill
+        c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+        c.border = cell_border
+    ws_cm.row_dimensions[header_row].height = 28
+
+    first_pred_letter = get_column_letter(first_pred_col)
+    last_pred_letter = get_column_letter(last_pred_col)
+    total_col_letter = get_column_letter(total_col)
+    diag_refs = []
+
+    for i, label in enumerate(class_labels):
+        r = first_data_row + i
+        c_lbl = ws_cm.cell(row=r, column=1, value=f'{label}: {class_names[label]}')
+        c_lbl.font = bold_font
+        c_lbl.fill = acc_fill
+        c_lbl.alignment = Alignment(horizontal='left', vertical='center')
+        c_lbl.border = cell_border
+
+        for j in range(n_classes):
+            col_idx = first_pred_col + j
+            val_cell = ws_cm.cell(row=r, column=col_idx, value=int(cm[i, j]))
+            val_cell.number_format = '#,##0'
+            val_cell.alignment = Alignment(horizontal='right', vertical='center')
+            val_cell.border = cell_border
+            if i == j:
+                val_cell.fill = diag_fill
+                val_cell.font = diag_font
+                diag_refs.append(f'{get_column_letter(col_idx)}{r}')
+            else:
+                val_cell.font = body_font
+
+        c_rtot = ws_cm.cell(
+            row=r, column=total_col,
+            value=f'=SUM({first_pred_letter}{r}:{last_pred_letter}{r})'
+        )
+        c_rtot.font = bold_font
+        c_rtot.fill = total_fill
+        c_rtot.number_format = '#,##0'
+        c_rtot.alignment = Alignment(horizontal='right', vertical='center')
+        c_rtot.border = cell_border
+
+        diag_col_letter = get_column_letter(first_pred_col + i)
+        c_prod = ws_cm.cell(
+            row=r, column=prod_col,
+            value=f'=IF({total_col_letter}{r}>0,{diag_col_letter}{r}/{total_col_letter}{r},0)'
+        )
+        c_prod.font = bold_font
+        c_prod.fill = acc_fill
+        c_prod.number_format = '0.0%'
+        c_prod.alignment = Alignment(horizontal='right', vertical='center')
+        c_prod.border = cell_border
+        ws_cm.row_dimensions[r].height = 20
+
+    # Predicted totals row
+    c_ctot_lbl = ws_cm.cell(row=total_row, column=1, value='Predicted Total')
+    c_ctot_lbl.font = bold_font
+    c_ctot_lbl.fill = total_fill
+    c_ctot_lbl.alignment = Alignment(horizontal='left', vertical='center')
+    c_ctot_lbl.border = total_border
+
+    for j in range(n_classes):
+        col_idx = first_pred_col + j
+        col_letter = get_column_letter(col_idx)
+        c = ws_cm.cell(
+            row=total_row, column=col_idx,
+            value=f'=SUM({col_letter}{first_data_row}:{col_letter}{last_data_row})'
+        )
+        c.font = bold_font
+        c.fill = total_fill
+        c.number_format = '#,##0'
+        c.alignment = Alignment(horizontal='right', vertical='center')
+        c.border = total_border
+
+    c_gtot = ws_cm.cell(
+        row=total_row, column=total_col,
+        value=f'=SUM({total_col_letter}{first_data_row}:{total_col_letter}{last_data_row})'
+    )
+    c_gtot.font = bold_font
+    c_gtot.fill = total_fill
+    c_gtot.number_format = '#,##0'
+    c_gtot.alignment = Alignment(horizontal='right', vertical='center')
+    c_gtot.border = total_border
+
+    c_oa_lbl = ws_cm.cell(row=total_row, column=prod_col, value='Overall Accuracy')
+    c_oa_lbl.font = bold_font
+    c_oa_lbl.fill = overall_fill
+    c_oa_lbl.alignment = Alignment(horizontal='center', vertical='center')
+    c_oa_lbl.border = total_border
+    ws_cm.row_dimensions[total_row].height = 22
+
+    # User's accuracy row
+    c_u_lbl = ws_cm.cell(row=user_row, column=1, value="User's Accuracy")
+    c_u_lbl.font = bold_font
+    c_u_lbl.fill = acc_fill
+    c_u_lbl.alignment = Alignment(horizontal='left', vertical='center')
+    c_u_lbl.border = cell_border
+
+    for j in range(n_classes):
+        col_idx = first_pred_col + j
+        col_letter = get_column_letter(col_idx)
+        diag_row = first_data_row + j
+        c = ws_cm.cell(
+            row=user_row, column=col_idx,
+            value=f'=IF({col_letter}{total_row}>0,{col_letter}{diag_row}/{col_letter}{total_row},0)'
+        )
+        c.font = bold_font
+        c.fill = acc_fill
+        c.number_format = '0.0%'
+        c.alignment = Alignment(horizontal='right', vertical='center')
+        c.border = cell_border
+
+    diag_sum_expr = '+'.join(diag_refs) if diag_refs else '0'
+    c_corr = ws_cm.cell(row=user_row, column=total_col, value=f'={diag_sum_expr}')
+    c_corr.font = bold_font
+    c_corr.fill = overall_fill
+    c_corr.number_format = '#,##0'
+    c_corr.alignment = Alignment(horizontal='right', vertical='center')
+    c_corr.border = cell_border
+
+    c_oa = ws_cm.cell(
+        row=user_row, column=prod_col,
+        value=f'=IF({total_col_letter}{total_row}>0,{total_col_letter}{user_row}/{total_col_letter}{total_row},0)'
+    )
+    c_oa.font = Font(name='Calibri', size=11, bold=True, color='163A46')
+    c_oa.fill = overall_fill
+    c_oa.number_format = '0.0%'
+    c_oa.alignment = Alignment(horizontal='right', vertical='center')
+    c_oa.border = cell_border
+    ws_cm.row_dimensions[user_row].height = 22
+
+    max_row_lbl = max((len(f'{lbl}: {class_names[lbl]}') for lbl in class_labels), default=20)
+    ws_cm.column_dimensions['A'].width = max(24, max_row_lbl + 3)
+    for col_idx in range(first_pred_col, last_pred_col + 1):
+        ws_cm.column_dimensions[get_column_letter(col_idx)].width = 11
+    ws_cm.column_dimensions[get_column_letter(total_col)].width = 15
+    ws_cm.column_dimensions[get_column_letter(prod_col)].width = 18
+    ws_cm.freeze_panes = 'B5'
+
+    # --- Sheet 2: Row-Normalized (%) ---
+    ws_pct = wb.create_sheet(title='Row-Normalized (%)')
+    ws_pct.merge_cells(start_row=1, start_column=1, end_row=1, end_column=total_col)
+    ws_pct.cell(row=1, column=1,
+                value='Water Regime Confusion Matrix — Row-Normalized (% of Observed Class)').font = title_font
+    ws_pct.row_dimensions[1].height = 24
+
+    ws_pct.merge_cells(start_row=3, start_column=first_pred_col, end_row=3, end_column=last_pred_col)
+    b2 = ws_pct.cell(row=3, column=first_pred_col, value='Predicted Class (%)')
+    b2.font = header_font
+    b2.fill = header_fill
+    b2.alignment = Alignment(horizontal='center', vertical='center')
+    ws_pct.row_dimensions[3].height = 22
+
+    h2 = ws_pct.cell(row=4, column=1, value='Observed Class')
+    h2.font = header_font
+    h2.fill = header_fill
+    h2.alignment = Alignment(horizontal='left', vertical='center')
+    h2.border = cell_border
+
+    for j, short_lbl in enumerate(short_labels):
+        c = ws_pct.cell(row=4, column=first_pred_col + j, value=short_lbl)
+        c.font = header_font
+        c.fill = sub_fill
+        c.alignment = Alignment(horizontal='center', vertical='center')
+        c.border = cell_border
+
+    c_sum_hdr = ws_pct.cell(row=4, column=total_col, value='Row Total')
+    c_sum_hdr.font = header_font
+    c_sum_hdr.fill = header_fill
+    c_sum_hdr.alignment = Alignment(horizontal='center', vertical='center')
+    c_sum_hdr.border = cell_border
+    ws_pct.row_dimensions[4].height = 26
+
+    cm_sheet_ref = "'Confusion Matrix'"
+    for i, label in enumerate(class_labels):
+        r = first_data_row + i
+        c_lbl = ws_pct.cell(row=r, column=1, value=f'{label}: {class_names[label]}')
+        c_lbl.font = bold_font
+        c_lbl.fill = acc_fill
+        c_lbl.alignment = Alignment(horizontal='left', vertical='center')
+        c_lbl.border = cell_border
+
+        for j in range(n_classes):
+            col_idx = first_pred_col + j
+            col_letter = get_column_letter(col_idx)
+            c = ws_pct.cell(
+                row=r, column=col_idx,
+                value=f'=IF({cm_sheet_ref}!${total_col_letter}{r}>0,{cm_sheet_ref}!{col_letter}{r}/{cm_sheet_ref}!${total_col_letter}{r},0)'
+            )
+            c.number_format = '0.0%'
+            c.alignment = Alignment(horizontal='right', vertical='center')
+            c.border = cell_border
+            if i == j:
+                c.fill = diag_fill
+                c.font = diag_font
+            else:
+                c.font = body_font
+
+        c_rtot = ws_pct.cell(row=r, column=total_col,
+                             value=f'=SUM({first_pred_letter}{r}:{last_pred_letter}{r})')
+        c_rtot.font = bold_font
+        c_rtot.fill = total_fill
+        c_rtot.number_format = '0.0%'
+        c_rtot.alignment = Alignment(horizontal='right', vertical='center')
+        c_rtot.border = cell_border
+        ws_pct.row_dimensions[r].height = 20
+
+    ws_pct.column_dimensions['A'].width = max(24, max_row_lbl + 3)
+    for col_idx in range(first_pred_col, last_pred_col + 1):
+        ws_pct.column_dimensions[get_column_letter(col_idx)].width = 11
+    ws_pct.column_dimensions[get_column_letter(total_col)].width = 13
+    ws_pct.freeze_panes = 'B5'
+
+    # --- Sheet 3: Per-Class Accuracy Summary ---
+    ws_acc = wb.create_sheet(title='Class Accuracy')
+    ws_acc.merge_cells('A1:J1')
+    ws_acc['A1'] = 'Water Regime Spatial CV Accuracy Summary'
+    ws_acc['A1'].font = title_font
+    ws_acc.row_dimensions[1].height = 24
+
+    acc_headers = [
+        'Value', 'Code', 'Regime Type', 'Regime Name',
+        'Observed', 'Predicted', 'Correct',
+        "Producer's Acc. (Recall)", "User's Acc. (Precision)", 'F1-Score'
+    ]
+    acc_widths = [8, 8, 18, 30, 13, 13, 13, 22, 22, 12]
+    for col_idx, (h_text, width) in enumerate(zip(acc_headers, acc_widths), start=1):
+        c = ws_acc.cell(row=3, column=col_idx, value=h_text)
+        c.font = header_font
+        c.fill = header_fill
+        c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+        c.border = cell_border
+        ws_acc.column_dimensions[get_column_letter(col_idx)].width = width
+    ws_acc.row_dimensions[3].height = 28
+
+    for i, label in enumerate(class_labels):
+        r = 4 + i
+        cm_r = first_data_row + i
+        cm_c_letter = get_column_letter(first_pred_col + i)
+        if label in regime_metadata:
+            r_code, r_type, r_name = regime_metadata[label]
+        else:
+            r_code, r_type, r_name = '', '', f'Unknown Water Regime {label}'
+
+        vals = [
+            int(label),
+            r_code,
+            r_type,
+            r_name,
+            f'={cm_sheet_ref}!{total_col_letter}{cm_r}',
+            f'={cm_sheet_ref}!{cm_c_letter}{total_row}',
+            f'={cm_sheet_ref}!{cm_c_letter}{cm_r}',
+            f'=IF(E{r}>0,G{r}/E{r},0)',
+            f'=IF(F{r}>0,G{r}/F{r},0)',
+            f'=IF((H{r}+I{r})>0,2*H{r}*I{r}/(H{r}+I{r}),0)'
+        ]
+        for col_idx, v in enumerate(vals, start=1):
+            c = ws_acc.cell(row=r, column=col_idx, value=v)
+            c.font = bold_font if col_idx in (1, 2) else body_font
+            c.border = cell_border
+            if col_idx in (1, 2):
+                c.alignment = Alignment(horizontal='center', vertical='center')
+            elif col_idx in (3, 4):
+                c.alignment = Alignment(horizontal='left', vertical='center')
+            elif col_idx in (5, 6, 7):
+                c.alignment = Alignment(horizontal='right', vertical='center')
+                c.number_format = '#,##0'
+            else:
+                c.alignment = Alignment(horizontal='right', vertical='center')
+                c.number_format = '0.0%'
+        ws_acc.row_dimensions[r].height = 20
+
+    sum_r = 4 + n_classes
+    last_acc_r = sum_r - 1
+    ws_acc.merge_cells(start_row=sum_r, start_column=1, end_row=sum_r, end_column=4)
+    ws_acc.cell(row=sum_r, column=1, value='Total / Macro Average')
+    ws_acc.cell(row=sum_r, column=5, value=f'=SUM(E4:E{last_acc_r})')
+    ws_acc.cell(row=sum_r, column=6, value=f'=SUM(F4:F{last_acc_r})')
+    ws_acc.cell(row=sum_r, column=7, value=f'=SUM(G4:G{last_acc_r})')
+    ws_acc.cell(row=sum_r, column=8, value=f'=AVERAGE(H4:H{last_acc_r})')
+    ws_acc.cell(row=sum_r, column=9, value=f'=AVERAGE(I4:I{last_acc_r})')
+    ws_acc.cell(row=sum_r, column=10, value=f'=AVERAGE(J4:J{last_acc_r})')
+
+    for col_idx in range(1, 11):
+        c = ws_acc.cell(row=sum_r, column=col_idx)
+        c.font = bold_font
+        c.fill = total_fill
+        c.border = total_border
+        if col_idx == 1:
+            c.alignment = Alignment(horizontal='right', vertical='center')
+        elif col_idx in (5, 6, 7):
+            c.alignment = Alignment(horizontal='right', vertical='center')
+            c.number_format = '#,##0'
+        elif col_idx in (8, 9, 10):
+            c.alignment = Alignment(horizontal='right', vertical='center')
+            c.number_format = '0.0%'
+    ws_acc.row_dimensions[sum_r].height = 22
+
+    oa_r = sum_r + 1
+    ws_acc.merge_cells(start_row=oa_r, start_column=1, end_row=oa_r, end_column=7)
+    ws_acc.cell(row=oa_r, column=1, value='Overall Accuracy')
+    ws_acc.cell(row=oa_r, column=8, value=f'=IF(E{sum_r}>0,G{sum_r}/E{sum_r},0)')
+    for col_idx in range(1, 11):
+        c = ws_acc.cell(row=oa_r, column=col_idx)
+        c.font = bold_font
+        c.fill = overall_fill
+        c.border = cell_border
+    ws_acc.cell(row=oa_r, column=1).alignment = Alignment(horizontal='right', vertical='center')
+    ws_acc.cell(row=oa_r, column=8).alignment = Alignment(horizontal='right', vertical='center')
+    ws_acc.cell(row=oa_r, column=8).number_format = '0.0%'
+    ws_acc.row_dimensions[oa_r].height = 22
+    ws_acc.freeze_panes = 'A4'
+
+    wb.save(output_path)
+
 
 #### PREPARE INPUT DATA
 ####____________________________________________________
@@ -135,7 +552,9 @@ shuffled_data = shuffle(input_data, random_state=314).reset_index(drop=True)
 X_all = shuffled_data[predictor_all].to_numpy(dtype=np.float32)
 y_all = shuffled_data[obs_class].to_numpy(dtype=np.int32)
 groups_all = shuffled_data[validation_col].to_numpy(dtype=np.int32)
-meta_data = shuffled_data[coord_cols + [validation_col, obs_class]].copy()
+meta_cols = coord_cols + ['grid_code', 'valid_code', validation_col,
+                          obs_class, 'regime_code', 'original_value', 'original_code']
+meta_data = shuffled_data[meta_cols].copy()
 
 # Report dataset dimensions and unique spatial group count
 n_groups = len(np.unique(groups_all))
@@ -269,6 +688,9 @@ with open(metrics_output, 'w', encoding='utf-8') as f:
         f.write(f'Class {label} ({name}):\n')
         f.write(f'\tRecall (Producer\'s Accuracy): {recall_exp}%\n')
         f.write(f'\tPrecision (User\'s Accuracy): {precision_exp}%\n\n')
+
+# Export full confusion matrix workbook to Excel
+export_confusion_matrix_excel(cm, class_labels, class_names, regime_metadata, confusion_output)
 
 # Export validation predictions to Parquet and feature importances to CSV
 outer_results.to_parquet(results_output, engine='pyarrow', compression='snappy', index=False)

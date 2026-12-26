@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # Prepare NWI water regime
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-23
+# Last Updated: 2026-12-25
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: "Prepare NWI water regime" extracts the water regime code as the last capitalized letter in the NWI 'ATTRIBUTE' field and converts the water regimes to a raster.
 # ---------------------------------------------------------------------------
@@ -47,6 +47,7 @@ root_folder = 'twnawrocki'
 # Define folder structure
 region_folder = os.path.join(drive, root_folder, 'data_input/region_data')
 ancillary_folder = os.path.join(drive, root_folder, 'data_input/ancillary_data')
+cover_folder = os.path.join(drive, root_folder, 'data_input/foliar_data')
 source_folder = os.path.join(drive, root_folder, 'data_input/source_data')
 tile_folder = os.path.join(drive, root_folder, 'data_input/source_tiles')
 
@@ -55,9 +56,12 @@ area_input = os.path.join(region_folder, 'alaska_domain_v2p1_10m_3338.tif')
 type_input = os.path.join(ancillary_folder, 'types_10m_3338.tif')
 year_input = os.path.join(source_folder, 'nwi_year_10m_3338.tif')
 bioclim_input = os.path.join(ancillary_folder, 'AlaskaYukon_VegetationRegions_10m_3338.tif')
-surwater_input = os.path.join(ancillary_folder, 'water_cvr_10m_3338.tif')
+surwater_input = os.path.join(cover_folder, 'water_cvr_10m_3338.tif')
 dwwater_input = os.path.join(ancillary_folder, 'dw_water_10m_3338.tif')
 tidal_input = os.path.join(ancillary_folder, 'range_coast_10m_3338.tif')
+peat20_input = os.path.join(ancillary_folder, 'peat_20cm_v1p7_10m_3338.tif')
+peat40_input = os.path.join(ancillary_folder, 'peat_40cm_v1p7_10m_3338.tif')
+neetre_input = os.path.join(cover_folder, 'neetre_cvr_10m_3338.tif')
 
 # Define intermediate files
 vrt_intermediate = os.path.join(source_folder, 'water_regime_int_10m_3338.vrt')
@@ -65,6 +69,7 @@ regime_corrected = os.path.join(source_folder, 'water_regime_corr_10m_3338.tif')
 
 # Define output files
 regime_output = os.path.join(source_folder, 'water_regime_10m_3338.tif')
+original_output = os.path.join(source_folder, 'nwi_water_regime_original_10m_3338.tif')
 
 # Define Cowardin water regime metadata -- value: (letter_code, is_tidal, description)
 regime_metadata = {
@@ -210,6 +215,9 @@ if not os.path.exists(regime_corrected):
     surwater_raster = rasterio.open(surwater_input)
     dwwater_raster = rasterio.open(dwwater_input)
     tidal_raster = rasterio.open(tidal_input)
+    peat20_raster = rasterio.open(peat20_input)
+    peat40_raster = rasterio.open(peat40_input)
+    neetre_raster = rasterio.open(neetre_input)
 
     # Correct NWI water regime
     with rasterio.open(regime_corrected, 'w', **output_profile) as dst:
@@ -241,11 +249,27 @@ if not os.path.exists(regime_corrected):
             surwater_block = read_raster_block(surwater_raster, window_bounds)
             dwwater_block = read_raster_block(dwwater_raster, window_bounds)
             tidal_block = read_raster_block(tidal_raster, window_bounds)
+            peat20_block = read_raster_block(peat20_raster, window_bounds)
+            peat40_block = read_raster_block(peat40_raster, window_bounds)
+            neetre_block = read_raster_block(neetre_raster, window_bounds)
 
             # Merge rare water regimes
             regime_block = np.where(regime_block == 12, 11, regime_block)
             regime_block = np.where(regime_block == 17, 16, regime_block)
             regime_block = np.where(regime_block == 19, 11, regime_block)
+
+            # Remove mesic types from all water regimes
+            regime_block = np.where(
+                (regime_block != 0) & (np.isin(type_block, mesic_types + omit_types)),
+                nodata_value, regime_block)
+
+            # Remove wet, floodplain, and tussock types from non-wetland
+            exclude_types = wet_types + flood_types + [272, 274] + omit_types
+            regime_block = np.where(
+                (regime_block == 0)
+                & ((surwater_block > 0)
+                   | (np.isin(type_block, exclude_types))),
+                nodata_value, regime_block)
 
             # Initialize output block as nodata
             raster_block = np.full(regime_block.shape, nodata_value, dtype='int8')
@@ -253,7 +277,7 @@ if not os.path.exists(regime_corrected):
             # Re-assign A freshwater temporarily flooded (riverine)
             raster_block = np.where(
                 (raster_block == nodata_value)
-                & (np.isin(type_block, flood_types))
+                & (np.isin(type_block, flood_types)) & (peat20_block < 70)
                 & (dwwater_block < 5) & (surwater_block == 0)
                 & (tidal_block != 1),
                 1, raster_block)
@@ -262,17 +286,22 @@ if not os.path.exists(regime_corrected):
             raster_block = np.where(
                 (raster_block == nodata_value)
                 & ((regime_block == 3) | (np.isin(type_block, flood_types)))
-                & (~np.isin(type_block, [91, 92, 93, 94, 95, 201, 202, 203, 204, 205, 206, 207,
-                                         216, 217, 252, 254, 256, 261, 262, 263, 264, 272, 274]))
+                & (peat20_block < 70)
                 & (((dwwater_block >= 5) & (surwater_block == 0))
                    | ((surwater_block > 0) & (surwater_block < 50)))
+                & (tidal_block != 1),
+                3, raster_block)
+            raster_block = np.where(
+                (raster_block == nodata_value) & (peat20_block < 70)
+                & ((surwater_block >= 5) & (surwater_block < 50))
                 & (tidal_block != 1),
                 3, raster_block)
 
             # Constrain and re-assign B seasonally saturated
             raster_block = np.where(
                 (raster_block == nodata_value)
-                & ((regime_block == 2) | (np.isin(type_block, [272, 274])))
+                & ((regime_block == 2) | (neetre_block >= 12) | np.isin(type_block, [272, 274]))
+                & (peat20_block >= 70) & (peat40_block < 70)
                 & (~np.isin(type_block, [205, 252, 254]))
                 & (surwater_block == 0)
                 & (tidal_block != 1),
@@ -281,25 +310,23 @@ if not os.path.exists(regime_corrected):
             # Constrain and re-assign D continuously saturated
             raster_block = np.where(
                 (raster_block == nodata_value)
-                & ((regime_block == 4) | (np.isin(type_block, [205, 252, 254])))
-                & (~np.isin(type_block, [272, 274]))
+                & (((regime_block == 4) & (peat20_block >= 70))
+                   | (peat40_block >= 70)
+                   | (np.isin(type_block, [205, 252, 254])))
                 & (surwater_block < 5)
                 & (tidal_block != 1),
                 4, raster_block)
 
-            # Constrain and re-assign E seasonally flooded/saturated
+            # Re-assign E seasonally flooded/saturated
             raster_block = np.where(
-                (raster_block == nodata_value) & ((regime_block == 5)
-                 | ((regime_block == 3)
-                    & (np.isin(type_block, [91, 92, 93, 94, 95, 201, 202, 203, 204, 205, 206, 207,
-                                            216, 217, 252, 254, 256, 261, 262, 263, 264, 272, 274]))))
+                (raster_block == nodata_value) & (peat20_block >= 70)
                 & ((surwater_block >= 5) & (surwater_block < 50))
                 & (tidal_block != 1),
                 5, raster_block)
 
             # Constrain F semipermanently flooded
             raster_block = np.where(
-                (raster_block == nodata_value) & (regime_block == 6)
+                (raster_block == nodata_value)
                 & ((surwater_block >= 50) & (surwater_block < 100))
                 & (tidal_block != 1),
                 6, raster_block)
@@ -321,7 +348,9 @@ if not os.path.exists(regime_corrected):
             # Constrain N tidal regularly flooded
             raster_block = np.where(
                 (raster_block == nodata_value)
-                & (regime_block == 13) & ((dwwater_block >= 5) & (dwwater_block < 100))
+                & (regime_block == 13)
+                & (((dwwater_block >= 5) & (dwwater_block < 100))
+                   | ((surwater_block >= 70) & (surwater_block < 100)))
                 & (tidal_block == 1),
                 13, raster_block)
 
@@ -348,7 +377,8 @@ if not os.path.exists(regime_corrected):
 
             # Assign X non-wetland
             raster_block = np.where(
-                (raster_block == nodata_value) & (regime_block == 0),
+                (raster_block == nodata_value) & (regime_block == 0)
+                & (peat20_block < 70) & (peat40_block < 70),
                 0, raster_block)
 
             # Remove image years prior to 2013 (except 2002 data in the northern Arctic)
@@ -356,18 +386,8 @@ if not os.path.exists(regime_corrected):
                 (year_block >= 2013) | ((year_block == 2002) & (bioclim_block == 1)),
                 raster_block, nodata_value)
 
-            # Remove mesic types from water regimes
-            raster_block = np.where(
-                (raster_block != 0) & (np.isin(type_block, mesic_types + omit_types)),
-                nodata_value, raster_block)
-
-            # Remove wet, floodplain, and tussock types from non-wetland
-            exclude_types = wet_types + flood_types + [272, 274] + omit_types
-            raster_block = np.where(
-                (raster_block == 0)
-                & ((surwater_block > 0)
-                   | (np.isin(type_block, exclude_types))),
-                nodata_value, raster_block)
+            # Remove omit types
+            raster_block = np.where(np.isin(type_block, omit_types), nodata_value, raster_block)
 
             # Enforce study area boundary
             raster_block = np.where(area_block == 1, raster_block, nodata_value)
@@ -381,13 +401,14 @@ if not os.path.exists(regime_corrected):
 
     # Close rasters
     for raster in [area_raster, regime_raster, type_raster, year_raster, bioclim_raster,
-                   surwater_raster, dwwater_raster, tidal_raster]:
+                   surwater_raster, dwwater_raster, tidal_raster, peat20_raster,
+                   peat40_raster, neetre_raster]:
         raster.close()
 
-#### CONVERT NWI WATER REGIME TO COG
+#### CONVERT REVISED NWI WATER REGIME TO COG
 ####____________________________________________________
 if not os.path.exists(regime_output):
-    print('Converting raster to cloud-optimized geotiff...')
+    print('Converting revised raster to cloud-optimized geotiff...')
     start_time = time.time()
 
     # Set translation options for GDAL COG driver
@@ -416,7 +437,7 @@ if not os.path.exists(regime_output):
     upload_to_gcs(regime_output, final_gcs_output, storage_client)
     end_timing(start_time)
 
-#### BUILD RASTER ATTRIBUTE TABLE
+#### BUILD REVISED RASTER ATTRIBUTE TABLE
 ####____________________________________________________
 
 # Specify attribute table file path
@@ -428,7 +449,7 @@ if os.path.exists(attribute_output):
 value_counts = collections.Counter()
 
 # Read raster blocks to build attribute values and counts
-print('Building value histogram...')
+print('Building value histogram for revised raster...')
 start_time = time.time()
 with rasterio.open(regime_output) as regime_raster:
     window_list = [window for _, window in regime_raster.block_windows(1)]
@@ -490,8 +511,121 @@ with open(cpg_output, 'w') as cpg_file:
 # Upload post-processed attribute table and cpg to GCS
 print('Uploading attribute table and cpg to Google Cloud...')
 start_time = time.time()
-attribute_gcs_output = f'{gcs_base}/source_data/{os.path.split(attribute_output)[1]}'
+attribute_gcs_output = f'{gcs_base}/source_data/{os.path.basename(attribute_output)}'
 upload_to_gcs(attribute_output, attribute_gcs_output, storage_client)
-cpg_gcs_output = f'{gcs_base}/source_data/{os.path.split(cpg_output)[1]}'
+cpg_gcs_output = f'{gcs_base}/source_data/{os.path.basename(cpg_output)}'
 upload_to_gcs(cpg_output, cpg_gcs_output, storage_client)
 end_timing(start_time)
+
+#### CONVERT ORIGINAL NWI WATER REGIME TO COG
+####____________________________________________________
+if not os.path.exists(original_output):
+    print('Converting original raster to cloud-optimized geotiff...')
+    start_time = time.time()
+
+    # Set translation options for GDAL COG driver
+    cog_options = gdal.TranslateOptions(
+        format='COG',
+        outputType=gdal.GDT_Int8,
+        creationOptions=[
+            'COMPRESS=DEFLATE',
+            'PREDICTOR=NO',
+            'BLOCKSIZE=512',
+            'NUM_THREADS=ALL_CPUS',
+            'BIGTIFF=YES',
+            'RESAMPLING=NEAREST',
+            'OVERVIEW_RESAMPLING=MODE'
+        ]
+    )
+
+    # Translate raster to cloud-optimized geotiff
+    cog_ds = gdal.Translate(original_output, vrt_intermediate, options=cog_options)
+    cog_ds = None
+    end_timing(start_time)
+
+    # Upload post-processed raster to GCS
+    print('Uploading cloud-optimized geotiff to Google Cloud...')
+    start_time = time.time()
+    original_gcs_output = f'{gcs_base}/source_data/{os.path.basename(original_output)}'
+    upload_to_gcs(original_output, original_gcs_output, storage_client)
+    end_timing(start_time)
+
+#### BUILD ORIGINAL RASTER ATTRIBUTE TABLE
+####____________________________________________________
+
+# Specify attribute table file path
+attribute_output = original_output + '.vat.dbf'
+
+# Create original attribute table if it does not already exist
+if not os.path.exists(attribute_output):
+    # Define new collection counter
+    value_counts = collections.Counter()
+
+    # Read raster blocks to build attribute values and counts
+    print('Building value histogram...')
+    start_time = time.time()
+    with rasterio.open(original_output) as regime_raster:
+        window_list = [window for _, window in regime_raster.block_windows(1)]
+        total_windows = len(window_list)
+        count = 1
+        progress = 0
+
+        for window in window_list:
+            input_block = regime_raster.read(1, window=window, masked=True)
+            input_data = input_block.compressed()
+            if input_data.size > 0:
+                vals, cnts = np.unique(input_data, return_counts=True)
+                for v, c in zip(vals, cnts):
+                    value_counts[int(v)] += int(c)
+            count, progress = raster_block_progress(100, total_windows, count, progress)
+
+    # Raise error for empty output
+    if not value_counts:
+        raise RuntimeError('Raster contains no valid data.')
+
+    # Convert counter to sorted list
+    print('Building raster attribute table...')
+    unique_values = sorted(value_counts.keys())
+
+    # Define DBF table fields ('L' = Boolean/Logical)
+    attribute_table = dbf.Table(
+        attribute_output,
+        'VALUE N(10,0); COUNT N(15,0); WTR_RGM C(10); TIDAL L; DESCRIPT C(254)',
+        codepage='utf8'
+    )
+
+    # Write attribute table
+    attribute_table.open(mode=dbf.READ_WRITE)
+    for value in unique_values:
+        pixel_count = value_counts[value]
+
+        # Retrieve the attributes for the current value
+        if int(value) in regime_metadata:
+            regime, tidal, description = regime_metadata[int(value)]
+        else:
+            regime, tidal, description = '', False, ''
+
+        # Append the row matching the DBF field definition sequence
+        attribute_table.append((
+            int(value),
+            int(pixel_count),
+            regime,
+            tidal,
+            description
+        ))
+    attribute_table.close()
+    end_timing(start_time)
+
+    # Create a .cpg file to guarantee ArcGIS Pro reads the encoding correctly
+    cpg_output = original_output + '.vat.cpg'
+    with open(cpg_output, 'w') as cpg_file:
+        cpg_file.write('UTF-8')
+
+    # Upload post-processed attribute table and cpg to GCS
+    print('Uploading attribute table and cpg to Google Cloud...')
+    start_time = time.time()
+    attribute_gcs_output = f'{gcs_base}/source_data/{os.path.basename(attribute_output)}'
+    upload_to_gcs(attribute_output, attribute_gcs_output, storage_client)
+    cpg_gcs_output = f'{gcs_base}/source_data/{os.path.basename(cpg_output)}'
+    upload_to_gcs(cpg_output, cpg_gcs_output, storage_client)
+    end_timing(start_time)

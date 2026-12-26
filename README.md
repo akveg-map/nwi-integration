@@ -114,7 +114,7 @@ Scripts in this folder train, persist, and spatially validate multiclass water r
 
 This section describes the input datasets required to run the NWI water regime modeling workflow:
 
-1. **National Wetlands Inventory (USFWS)**: Alaska state-download GeoPackage (`AK_geopackage_wetlands.gpkg`) containing `AK_Wetlands` polygons and `AK_Wetlands_Project_Metadata` imagery year polygons. Downloaded and processed in `00_data_audit/` and `01_data_model/`.
+1. **National Wetlands Inventory (USFWS)**: Alaska state-download GeoPackage (`AK_geopackage_wetlands.gpkg`) containing `AK_Wetlands` polygons and `AK_Wetlands_Project_Metadata` imagery year polygons. Downloaded and processed in `00_data_preparation` and `01_data_model/`.
 2. **Alaska Map Domain & Processing Grids**: Raster domain (`alaska_domain_v2p1_10m_3338.tif`) and vector grids (`region_data_3338.gpkg`, including `alaska_domain_v2p1_3338`, 10-km `tiles_010_v2p1_3338`, and 100-km `tiles_100_v2p1_3338`) defining extent, alignment, parallelization, and spatial cross-validation blocks.
 3. **AKVEG Categorical Vegetation Map**: 10-m categorical vegetation map (`types_10m_3338.tif`) derived from the [akveg-types repository](https://github.com/akveg-map/akveg-types), used in `03_correct_water_regime.py` to mask mesic/wetland label conflicts.
 4. **USNVC Vegetation Regions**: 10-m raster (`AlaskaYukon_VegetationRegions_10m_3338.tif`; Nawrocki et al. 2026) used to apply regional NWI imagery year exceptions.
