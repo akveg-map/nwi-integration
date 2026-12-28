@@ -61,11 +61,18 @@ dwwater_input = os.path.join(ancillary_folder, 'dw_water_10m_3338.tif')
 tidal_input = os.path.join(ancillary_folder, 'range_coast_10m_3338.tif')
 peat20_input = os.path.join(ancillary_folder, 'peat_20cm_v1p7_10m_3338.tif')
 peat40_input = os.path.join(ancillary_folder, 'peat_40cm_v1p7_10m_3338.tif')
-neetre_input = os.path.join(cover_folder, 'neetre_cvr_10m_3338.tif')
+perm200_input = os.path.join(ancillary_folder, 'permafrost_200cm_v1p7_10m_3338.tif')
+lichen_input = os.path.join(cover_folder, 'lichen_cvr_10m_3338.tif')
+picmar_input = os.path.join(cover_folder, 'picmar_cvr_10m_3338.tif')
+feather_input = os.path.join(cover_folder, 'feather_cvr_10m_3338.tif')
+bettre_input = os.path.join(cover_folder, 'bettre_cvr_10m_3338.tif')
+wetsed_input = os.path.join(cover_folder, 'wetsed_cvr_10m_3338.tif')
+mwcalama_input = os.path.join(cover_folder, 'mwcalama_cvr_10m_3338.tif')
 
 # Define intermediate files
 vrt_intermediate = os.path.join(source_folder, 'water_regime_int_10m_3338.vrt')
 regime_corrected = os.path.join(source_folder, 'water_regime_corr_10m_3338.tif')
+original_corrected = os.path.join(source_folder, 'nwi_water_regime_corr_10m_3338.tif')
 
 # Define output files
 regime_output = os.path.join(source_folder, 'water_regime_10m_3338.tif')
@@ -121,11 +128,13 @@ wet_types = [
 ]
 
 # Define AKVEG floodplain types
-flood_types = [
-    21, 22, 23, 24, 84, 85, 86, 87, 88, 104, 105, 106,
-    212, 213, 214, 221, 222, 223, 224,
+flood_wet_types = [
+    23, 84, 85, 86, 87, 88,
+    104, 105, 106,
+    221, 222, 223, 224,
     311, 312, 313, 314, 315
 ]
+flood_mesic_types = [21, 22, 24, 212, 213, 214]
 
 # Define AKVEG omit types
 omit_types = [994, 995, 996, 999]
@@ -190,7 +199,7 @@ if not os.path.exists(vrt_intermediate):
 #### CORRECT NWI RASTER
 ####____________________________________________________
 if not os.path.exists(regime_corrected):
-    print('Correcting NWI water regime...')
+    print('Revising NWI water regime...')
     start_time = time.time()
 
     # Prepare output data profile
@@ -217,7 +226,13 @@ if not os.path.exists(regime_corrected):
     tidal_raster = rasterio.open(tidal_input)
     peat20_raster = rasterio.open(peat20_input)
     peat40_raster = rasterio.open(peat40_input)
-    neetre_raster = rasterio.open(neetre_input)
+    perm200_raster = rasterio.open(perm200_input)
+    lichen_raster = rasterio.open(lichen_input)
+    picmar_raster = rasterio.open(picmar_input)
+    feather_raster = rasterio.open(feather_input)
+    bettre_raster = rasterio.open(bettre_input)
+    wetsed_raster = rasterio.open(wetsed_input)
+    mwcalama_raster = rasterio.open(mwcalama_input)
 
     # Correct NWI water regime
     with rasterio.open(regime_corrected, 'w', **output_profile) as dst:
@@ -251,24 +266,32 @@ if not os.path.exists(regime_corrected):
             tidal_block = read_raster_block(tidal_raster, window_bounds)
             peat20_block = read_raster_block(peat20_raster, window_bounds)
             peat40_block = read_raster_block(peat40_raster, window_bounds)
-            neetre_block = read_raster_block(neetre_raster, window_bounds)
+            perm200_block = read_raster_block(perm200_raster, window_bounds)
+            lichen_block = read_raster_block(lichen_raster, window_bounds)
+            picmar_block = read_raster_block(picmar_raster, window_bounds)
+            feather_block = read_raster_block(feather_raster, window_bounds)
+            bettre_block = read_raster_block(bettre_raster, window_bounds)
+            wetsed_block = read_raster_block(wetsed_raster, window_bounds)
+            mwcalama_block = read_raster_block(mwcalama_raster, window_bounds)
 
             # Merge rare water regimes
             regime_block = np.where(regime_block == 12, 11, regime_block)
             regime_block = np.where(regime_block == 17, 16, regime_block)
             regime_block = np.where(regime_block == 19, 11, regime_block)
+            regime_block = np.where(regime_block == 15, 13, regime_block)
 
             # Remove mesic types from all water regimes
             regime_block = np.where(
-                (regime_block != 0) & (np.isin(type_block, mesic_types + omit_types)),
+                (regime_block != 0)
+                & (np.isin(type_block, mesic_types + flood_mesic_types + omit_types)),
                 nodata_value, regime_block)
 
-            # Remove wet, floodplain, and tussock types from non-wetland
-            exclude_types = wet_types + flood_types + [272, 274] + omit_types
+            # Remove wet, floodplain wet, and tussock types from non-wetland
+            nonwetland_types = wet_types + flood_wet_types + [272, 274] + omit_types
             regime_block = np.where(
                 (regime_block == 0)
                 & ((surwater_block > 0)
-                   | (np.isin(type_block, exclude_types))),
+                   | (np.isin(type_block, nonwetland_types))),
                 nodata_value, regime_block)
 
             # Initialize output block as nodata
@@ -277,7 +300,8 @@ if not os.path.exists(regime_corrected):
             # Re-assign A freshwater temporarily flooded (riverine)
             raster_block = np.where(
                 (raster_block == nodata_value)
-                & (np.isin(type_block, flood_types)) & (peat20_block < 70)
+                & (np.isin(type_block, flood_wet_types))
+                & (peat20_block < 70)
                 & (dwwater_block < 5) & (surwater_block == 0)
                 & (tidal_block != 1),
                 1, raster_block)
@@ -285,41 +309,66 @@ if not os.path.exists(regime_corrected):
             # Constrain and re-assign C freshwater seasonally flooded (mineral/riverine)
             raster_block = np.where(
                 (raster_block == nodata_value)
-                & ((regime_block == 3) | (np.isin(type_block, flood_types)))
+                & ((regime_block == 3) | (np.isin(type_block, flood_wet_types)))
                 & (peat20_block < 70)
-                & (((dwwater_block >= 5) & (surwater_block == 0))
-                   | ((surwater_block > 0) & (surwater_block < 50)))
+                & ((dwwater_block >= 5) | (surwater_block > 0))
+                & (surwater_block < 50)
+                & (~np.isin(type_block, [272, 274, 205, 252, 254]))
                 & (tidal_block != 1),
                 3, raster_block)
             raster_block = np.where(
                 (raster_block == nodata_value) & (peat20_block < 70)
                 & ((surwater_block >= 5) & (surwater_block < 50))
+                & (~np.isin(type_block, [272, 274, 205, 252, 254]))
                 & (tidal_block != 1),
                 3, raster_block)
 
             # Constrain and re-assign B seasonally saturated
             raster_block = np.where(
                 (raster_block == nodata_value)
-                & ((regime_block == 2) | (neetre_block >= 12) | np.isin(type_block, [272, 274]))
-                & (peat20_block >= 70) & (peat40_block < 70)
+                # Shallow peatlands
+                & (((peat20_block >= 70) & (peat40_block < 70) & (bioclim_block != 9))
+                   # Elevated deep peatlands
+                   | ((peat40_block >= 70) & (perm200_block >= 100)
+                      & ((lichen_block >= 15)
+                         | ((picmar_block >= 8) & (feather_block >= 15))
+                         | (picmar_block >= 18)
+                         | (bettre_block >= 8)))
+                   # Permafrost-influenced mineral or tussock tundra
+                   | ((regime_block == 2) & (peat20_block >= 70) & (peat40_block < 70)
+                      & (perm200_block >= 100)
+                      & ((np.isin(type_block, [272, 274])) | (wetsed_block >= 12)))
+                   # Mineral discharge slope
+                   | ((regime_block == 2) (peat20_block >= 70) & (peat40_block < 70)
+                      & (bioclim_block != 1)
+                      & ((mwcalama_block >= 12) | (wetsed_block >= 12))))
                 & (~np.isin(type_block, [205, 252, 254]))
                 & (surwater_block == 0)
                 & (tidal_block != 1),
                 2, raster_block)
 
-            # Constrain and re-assign D continuously saturated
+            # Re-assign D continuously saturated
             raster_block = np.where(
                 (raster_block == nodata_value)
-                & (((regime_block == 4) & (peat20_block >= 70))
-                   | (peat40_block >= 70)
-                   | (np.isin(type_block, [205, 252, 254])))
+                # Shallow peatland in temperate zone
+                & (((peat20_block >= 70) & (peat40_block < 70) & (bioclim_block == 9))
+                   # Non-elevated deep peat underlain by permafrost
+                   | ((peat40_block >= 70)
+                      & ~((lichen_block >= 15)
+                          | ((picmar_block >= 8) & (feather_block >= 15))
+                          | (picmar_block >= 18)
+                          | (bettre_block >= 8)))
+                   # Non-elevated deep peat not underlain by permafrost
+                   | (peat40_block >= 70) & (perm200_block < 100))
+                & (~np.isin(type_block, [205, 252, 254]))
                 & (surwater_block < 5)
                 & (tidal_block != 1),
                 4, raster_block)
 
             # Re-assign E seasonally flooded/saturated
             raster_block = np.where(
-                (raster_block == nodata_value) & (peat20_block >= 70)
+                (raster_block == nodata_value)
+                & ((peat20_block >= 70) | (np.isin(type_block, [205, 252, 254])))
                 & ((surwater_block >= 5) & (surwater_block < 50))
                 & (tidal_block != 1),
                 5, raster_block)
@@ -338,14 +387,14 @@ if not os.path.exists(regime_corrected):
                 & (tidal_block != 1),
                 8, raster_block)
 
-            # Constrain and re-assign L subtidal
+            # Constrain and re-assign L (and V) subtidal
             raster_block = np.where(
                 (raster_block == nodata_value) & ((regime_block == 11) | (bioclim_block == 1))
                 & (surwater_block == 100) & (dwwater_block == 100)
                 & (tidal_block == 1),
                 11, raster_block)
 
-            # Constrain N tidal regularly flooded
+            # Constrain N (and Q) tidal regularly flooded
             raster_block = np.where(
                 (raster_block == nodata_value)
                 & (regime_block == 13)
@@ -402,7 +451,8 @@ if not os.path.exists(regime_corrected):
     # Close rasters
     for raster in [area_raster, regime_raster, type_raster, year_raster, bioclim_raster,
                    surwater_raster, dwwater_raster, tidal_raster, peat20_raster,
-                   peat40_raster, neetre_raster]:
+                   peat40_raster, perm200_raster, lichen_raster, picmar_raster,
+                   feather_raster, bettre_raster, wetsed_raster, mwcalama_raster]:
         raster.close()
 
 #### CONVERT REVISED NWI WATER REGIME TO COG
@@ -517,6 +567,75 @@ cpg_gcs_output = f'{gcs_base}/source_data/{os.path.basename(cpg_output)}'
 upload_to_gcs(cpg_output, cpg_gcs_output, storage_client)
 end_timing(start_time)
 
+#### CORRECT ORIGINAL NWI WATER REGIME
+####____________________________________________________
+if not os.path.exists(original_corrected):
+    print('Correcting original NWI water regime...')
+    start_time = time.time()
+
+    # Prepare output data profile
+    area_raster = rasterio.open(area_input)
+    output_profile = area_raster.profile.copy()
+    output_profile.update({
+        'count': 1,
+        'nodata': nodata_value,
+        'dtype': 'int8',
+        'compress': 'lzw',
+        'bigtiff': 'YES',
+        'tiled': True,
+        'blockxsize': 512,
+        'blockysize': 512
+    })
+
+    # Prepare raster data
+    regime_raster = rasterio.open(vrt_intermediate)
+    year_raster = rasterio.open(year_input)
+
+    # Correct original NWI water regime
+    with rasterio.open(original_corrected, 'w', **output_profile) as dst:
+        # Find number of raster blocks
+        window_list = [window for _, window in dst.block_windows(1)]
+        total_windows = len(window_list)
+        count, progress = 1, 0
+
+        # Iterate processing through raster blocks
+        for window in window_list:
+
+            # Load area block
+            area_block = area_raster.read(1, window=window, masked=False)
+
+            # Skip reading other rasters if block is entirely outside study area
+            if not np.any(area_block == 1):
+                dst.write(np.full(area_block.shape, nodata_value, dtype='int8'), 1, window=window)
+                count, progress = raster_block_progress(100, total_windows, count, progress)
+                continue
+
+            # Compute bounds of the current output window
+            window_bounds = rasterio.windows.bounds(window, area_raster.transform)
+
+            # Load raster blocks
+            regime_block = read_raster_block(regime_raster, window_bounds)
+            year_block = read_raster_block(year_raster, window_bounds)
+
+            # Set image year of 0 to nodata
+            raster_block = np.where(
+                (year_block == 0) | (year_block == -32768),
+                nodata_value, regime_block)
+
+            # Enforce study area boundary
+            raster_block = np.where(area_block == 1, raster_block, nodata_value)
+
+            # Write results
+            dst.write(raster_block.astype('int8'), 1, window=window)
+
+            # Report progress
+            count, progress = raster_block_progress(100, total_windows, count, progress)
+        end_timing(start_time)
+
+        # Close rasters
+        for raster in [area_raster, regime_raster, year_raster]:
+            raster.close()
+
 #### CONVERT ORIGINAL NWI WATER REGIME TO COG
 ####____________________________________________________
 if not os.path.exists(original_output):
@@ -539,7 +658,7 @@ if not os.path.exists(original_output):
     )
 
     # Translate raster to cloud-optimized geotiff
-    cog_ds = gdal.Translate(original_output, vrt_intermediate, options=cog_options)
+    cog_ds = gdal.Translate(original_output, original_corrected, options=cog_options)
     cog_ds = None
     end_timing(start_time)
 

@@ -2,10 +2,15 @@
 # ---------------------------------------------------------------------------
 # Train and validate random forest multiclassification
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-25
+# Last Updated: 2026-12-26
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: 'Train and validate random forest multiclassification' trains, exports, and validates a random forest classifier for NWI water regime classes using 100 km spatial block cross-validation.
 # ---------------------------------------------------------------------------
+
+# Define execution parameters
+obs_class = 'original_value'
+nodata_value = -32768
+min_class_samples = 5000
 
 # Import packages
 import os
@@ -33,18 +38,18 @@ root_folder = 'ACCS_Work'
 project_folder = os.path.join(drive, root_folder, 'Projects/VegetationEcology/AKVEG_Map/data')
 sample_folder = os.path.join(project_folder, 'data_input/surficial_wetlands/sample_data')
 model_folder = os.path.join(project_folder,
-                            'data_output/surficial_data/water_regime_20261220/model_results')
+                            f'data_output/surficial_data/water_regime_20261220/model_{obs_class}')
 os.makedirs(model_folder, exist_ok=True)
 
 # Define input file
 training_parquet = os.path.join(sample_folder, 'water_regime_covariates_3338.parquet')
 
-# Define output files
-classifier_output = os.path.join(model_folder, 'water_regime_classifier.joblib')
-results_output = os.path.join(model_folder, 'water_regime_results.parquet')
-importance_output = os.path.join(model_folder, 'water_regime_importances.csv')
-metrics_output = os.path.join(model_folder, 'water_regime_accuracy_metrics.txt')
-confusion_output = os.path.join(model_folder, 'water_regime_confusion_matrix.xlsx')
+# Define output files tagged by response column so runs do not overwrite each other
+classifier_output = os.path.join(model_folder, f'water_regime_{obs_class}_classifier.joblib')
+results_output = os.path.join(model_folder, f'water_regime_{obs_class}_results.parquet')
+importance_output = os.path.join(model_folder, f'water_regime_{obs_class}_importances.csv')
+metrics_output = os.path.join(model_folder, f'water_regime_{obs_class}_accuracy_metrics.txt')
+confusion_output = os.path.join(model_folder, f'water_regime_{obs_class}_confusion_matrix.xlsx')
 
 # Define covariate sets
 predictor_env = ['coast', 'stream', 'river', 'wetness',
@@ -64,7 +69,7 @@ predictor_cvr = ['alnus', 'bderishr', 'beach', 'betshr', 'bettre', 'brotre',
                  'picgla', 'picmar', 'picsit', 'poptre', 'populbt', 'rhoshr',
                  'rubspe', 'sphagn', 'tsuhet', 'tsumer', 'vaculi', 'vacvit',
                  'water', 'wetforb', 'wetsed']
-predictor_anc = ['dw_water', 'dw_flooded', 'dw_barren', 'relelev_32_10k']
+predictor_anc = ['relelev_32_10k']
 predictor_soil = ['peat_20cm', 'peat_40cm', 'permafrost_200cm']
 
 # Dynamically build predictor_all list from selected covariate sets
@@ -86,10 +91,11 @@ for name in predictor_names:
 if not predictor_all:
     raise ValueError('No valid predictor sets were provided. Exiting.')
 
-# Define target, spatial group, and coordinate field names
-obs_class = 'regime_value'
+# Define spatial group, coordinate, and metadata field names (always preserve both targets without duplicates)
 validation_col = 'valid'
 coord_cols = ['cent_x', 'cent_y']
+meta_cols = coord_cols + ['grid_code', 'valid_code', validation_col,
+                          'regime_value', 'regime_code', 'original_value', 'original_code']
 
 # Define Cowardin water regime metadata -- value: (regime_code, regime_type, regime_name)
 regime_metadata = {
@@ -125,7 +131,7 @@ classifier_params = {
     'min_weight_fraction_leaf': 0.0,
     'max_features': 'sqrt',
     'bootstrap': True,
-    'max_samples': 0.5,
+    'max_samples': 0.2,
     'oob_score': False,
     'warm_start': False,
     'class_weight': None,
@@ -140,13 +146,14 @@ outer_cv_splits = StratifiedGroupKFold(n_splits=10, shuffle=True, random_state=3
 #### DEFINE FUNCTIONS
 ####____________________________________________________
 
-def export_confusion_matrix_excel(cm, class_labels, class_names, regime_metadata, output_path):
+def export_confusion_matrix_excel(cm, class_labels, class_names, regime_metadata,
+                                  output_path, obs_class='regime_value'):
     """
     Export a formatted confusion matrix Excel workbook with three sheets:
-      1. 'Confusion Matrix': raw counts with row/column totals, producer's accuracy,
-         user's accuracy, and overall accuracy formulas.
-      2. 'Row-Normalized (%)': observed-class percentages highlighting omission errors.
-      3. 'Class Accuracy': per-class summary table (counts, recall, precision, F1).
+    1. 'Confusion Matrix': raw counts with row/column totals, producer's accuracy,
+       user's accuracy, and overall accuracy formulas.
+    2. 'Row-Normalized (%)': observed-class percentages highlighting omission errors.
+    3. 'Class Accuracy': per-class summary table (counts, recall, precision, F1).
     """
     wb = openpyxl.Workbook()
     n_classes = len(class_labels)
@@ -195,7 +202,7 @@ def export_confusion_matrix_excel(cm, class_labels, class_names, regime_metadata
 
     ws_cm.merge_cells(start_row=title_row, start_column=1, end_row=title_row, end_column=prod_col)
     ws_cm.cell(row=title_row, column=1,
-               value='Water Regime Spatial CV Confusion Matrix (Counts)').font = title_font
+               value=f'Water Regime ({obs_class}) — Spatial CV Confusion Matrix (Counts)').font = title_font
     ws_cm.row_dimensions[title_row].height = 24
 
     ws_cm.merge_cells(start_row=banner_row, start_column=first_pred_col,
@@ -364,7 +371,7 @@ def export_confusion_matrix_excel(cm, class_labels, class_names, regime_metadata
     ws_pct = wb.create_sheet(title='Row-Normalized (%)')
     ws_pct.merge_cells(start_row=1, start_column=1, end_row=1, end_column=total_col)
     ws_pct.cell(row=1, column=1,
-                value='Water Regime Confusion Matrix — Row-Normalized (% of Observed Class)').font = title_font
+                value=f'Water Regime ({obs_class}) — Row-Normalized (% of Observed Class)').font = title_font
     ws_pct.row_dimensions[1].height = 24
 
     ws_pct.merge_cells(start_row=3, start_column=first_pred_col, end_row=3, end_column=last_pred_col)
@@ -437,7 +444,7 @@ def export_confusion_matrix_excel(cm, class_labels, class_names, regime_metadata
     # --- Sheet 3: Per-Class Accuracy Summary ---
     ws_acc = wb.create_sheet(title='Class Accuracy')
     ws_acc.merge_cells('A1:J1')
-    ws_acc['A1'] = 'Water Regime Spatial CV Accuracy Summary'
+    ws_acc['A1'] = f'Water Regime ({obs_class}) — Spatial CV Accuracy Summary'
     ws_acc['A1'].font = title_font
     ws_acc.row_dimensions[1].height = 24
 
@@ -541,9 +548,41 @@ def export_confusion_matrix_excel(cm, class_labels, class_names, regime_metadata
 ####____________________________________________________
 
 # Read extracted covariate Parquet file into a DataFrame
-print(f'Loading input data from {training_parquet}...')
+print(f'Loading input data for {obs_class}...')
 start_time = time.time()
 input_data = pd.read_parquet(training_parquet, engine='pyarrow')
+
+# Verify target column exists and filter out nodata (-32768) or NaN target rows
+if obs_class not in input_data.columns:
+    raise KeyError(f"Target column '{obs_class}' not found in {training_parquet}.")
+
+n_initial = len(input_data)
+valid_target = input_data[obs_class].notna() & (input_data[obs_class] != nodata_value)
+n_dropped_nodata = int((~valid_target).sum())
+if n_dropped_nodata > 0:
+    print(f'\tDropped {n_dropped_nodata:,} rows with missing/nodata ({nodata_value}) in {obs_class}.')
+input_data = input_data.loc[valid_target].reset_index(drop=True)
+
+# Optionally filter ultra-rare classes below min_class_samples
+if min_class_samples is not None:
+    class_counts = input_data[obs_class].value_counts()
+    keep_classes = class_counts[class_counts >= min_class_samples].index
+    dropped_classes = class_counts[class_counts < min_class_samples]
+    if len(dropped_classes) > 0:
+        print(f'\tDropping {len(dropped_classes)} rare class(es) with < {min_class_samples:,} samples:')
+        for cls_val, cls_cnt in dropped_classes.sort_index().items():
+            print(f'\t\tClass {cls_val}: {cls_cnt:,} samples')
+        input_data = input_data.loc[input_data[obs_class].isin(keep_classes)].reset_index(drop=True)
+
+if len(input_data) == 0:
+    raise RuntimeError(f'No valid training rows remain after filtering {obs_class}.')
+
+# Warn if any retained class has fewer samples than CV folds
+remaining_counts = input_data[obs_class].value_counts().sort_index()
+sparse_classes = remaining_counts[remaining_counts < outer_cv_splits.n_splits]
+if len(sparse_classes) > 0:
+    print(f'\tWarning: {len(sparse_classes)} class(es) have fewer than {outer_cv_splits.n_splits} samples '
+          f'and may be absent from some CV folds: {sparse_classes.to_dict()}')
 
 # Shuffle rows and reset index
 shuffled_data = shuffle(input_data, random_state=314).reset_index(drop=True)
@@ -552,13 +591,15 @@ shuffled_data = shuffle(input_data, random_state=314).reset_index(drop=True)
 X_all = shuffled_data[predictor_all].to_numpy(dtype=np.float32)
 y_all = shuffled_data[obs_class].to_numpy(dtype=np.int32)
 groups_all = shuffled_data[validation_col].to_numpy(dtype=np.int32)
-meta_cols = coord_cols + ['grid_code', 'valid_code', validation_col,
-                          obs_class, 'regime_code', 'original_value', 'original_code']
 meta_data = shuffled_data[meta_cols].copy()
+
+# Free intermediate DataFrames before model fitting
+del input_data, shuffled_data
 
 # Report dataset dimensions and unique spatial group count
 n_groups = len(np.unique(groups_all))
-print(f'Loaded {X_all.shape[0]:,} training samples with {X_all.shape[1]} covariates across {n_groups:,} spatial blocks.')
+print(f'Loaded {X_all.shape[0]:,} training samples ({n_initial:,} total) with {X_all.shape[1]} covariates '
+      f'across {len(remaining_counts)} classes and {n_groups:,} spatial blocks.')
 end_timing(start_time)
 
 # --------------------------------------------------------------------------- #
@@ -569,7 +610,7 @@ end_timing(start_time)
 
 # Print section header for final model training
 print('\n' + '=' * 50)
-print('PART 1: TRAINING FINAL MODEL')
+print(f'PART 1: TRAINING FINAL MODEL ({obs_class})')
 print('=' * 50)
 
 #### TRAIN AND EXPORT FINAL MODEL
@@ -597,7 +638,7 @@ end_timing(start_time)
 
 # Print section header for spatial cross-validation
 print('\n' + '=' * 50)
-print('PART 2: PERFORMING SPATIAL CROSS-VALIDATION')
+print(f'PART 2: PERFORMING SPATIAL CROSS-VALIDATION ({obs_class})')
 print('=' * 50)
 
 #### CONDUCT MODEL VALIDATION
@@ -650,7 +691,11 @@ print('Calculating performance metrics and storing validation results...')
 start_time = time.time()
 
 # Assemble validation results and feature importance DataFrames
-outer_results = meta_data.assign(pred_class=oof_preds, outer_split_n=oof_split)
+outer_results = meta_data.assign(
+    obs_class=y_all,
+    pred_class=oof_preds,
+    outer_split_n=oof_split
+)
 importance_results = pd.concat(importance_frames, ignore_index=True)
 
 # Identify unique sorted class labels and map to informative Cowardin regime names
@@ -679,7 +724,9 @@ overall_acc = np.sum(np.diag(cm)) / np.sum(cm)
 
 # Write accuracy metrics summary to text file
 with open(metrics_output, 'w', encoding='utf-8') as f:
-    f.write('--- WATER REGIME MULTICLASS SPATIAL CV ACCURACY ---\n')
+    f.write(f'--- WATER REGIME MULTICLASS SPATIAL CV ACCURACY ({obs_class}) ---\n')
+    f.write(f'Target Column: {obs_class}\n')
+    f.write(f'Samples Evaluated: {len(y_all):,} (dropped {n_dropped_nodata:,} nodata)\n')
     f.write(f'Overall Accuracy: {round(overall_acc * 100, 1)}%\n\n')
     for i, label in enumerate(class_labels):
         name = class_names[label]
@@ -690,13 +737,16 @@ with open(metrics_output, 'w', encoding='utf-8') as f:
         f.write(f'\tPrecision (User\'s Accuracy): {precision_exp}%\n\n')
 
 # Export full confusion matrix workbook to Excel
-export_confusion_matrix_excel(cm, class_labels, class_names, regime_metadata, confusion_output)
+export_confusion_matrix_excel(
+    cm, class_labels, class_names, regime_metadata,
+    confusion_output, obs_class=obs_class
+)
 
 # Export validation predictions to Parquet and feature importances to CSV
 outer_results.to_parquet(results_output, engine='pyarrow', compression='snappy', index=False)
 importance_results.to_csv(importance_output, header=True, index=False, sep=',', encoding='utf-8')
 
 # Print final validation score to console and stop timing
-print('\n--- Final Spatial CV Validation Metrics ---')
+print(f'\n--- Final Spatial CV Validation Metrics ({obs_class}) ---')
 print(f'Overall Accuracy: {round(overall_acc * 100, 1)}%')
 end_timing(start_time)
