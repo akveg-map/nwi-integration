@@ -301,7 +301,7 @@ if not os.path.exists(regime_corrected):
             raster_block = np.where(
                 (raster_block == nodata_value)
                 & (np.isin(type_block, flood_wet_types))
-                & (peat20_block < 70)
+                & (peat20_block < 70) & (peat40_block < 70)
                 & (dwwater_block < 5) & (surwater_block == 0)
                 & (tidal_block != 1),
                 1, raster_block)
@@ -310,36 +310,41 @@ if not os.path.exists(regime_corrected):
             raster_block = np.where(
                 (raster_block == nodata_value)
                 & ((regime_block == 3) | (np.isin(type_block, flood_wet_types)))
-                & (peat20_block < 70)
-                & ((dwwater_block >= 5) | (surwater_block > 0))
-                & (surwater_block < 50)
+                & (peat20_block < 70) & (peat40_block < 70)
+                & (((dwwater_block >= 5) & (surwater_block < 5))
+                   | ((surwater_block >= 5) & (surwater_block < 50)))
                 & (~np.isin(type_block, [272, 274, 205, 252, 254]))
                 & (tidal_block != 1),
                 3, raster_block)
             raster_block = np.where(
-                (raster_block == nodata_value) & (peat20_block < 70)
+                (raster_block == nodata_value) & (peat20_block < 70) & (peat40_block < 70)
                 & ((surwater_block >= 5) & (surwater_block < 50))
                 & (~np.isin(type_block, [272, 274, 205, 252, 254]))
                 & (tidal_block != 1),
                 3, raster_block)
 
+            # Assign elevated peat indicators for B and D determinations
+            elev_peat = (
+                    (lichen_block >= 15)
+                    | ((picmar_block >= 8) & (feather_block >= 15))
+                    | (picmar_block >= 18)
+                    | (bettre_block >= 8)
+            )
+
             # Constrain and re-assign B seasonally saturated
             raster_block = np.where(
                 (raster_block == nodata_value)
-                # Shallow peatlands
+                # Shallow peatlands (non-temperate)
                 & (((peat20_block >= 70) & (peat40_block < 70) & (bioclim_block != 9))
-                   # Elevated deep peatlands
+                   # Elevated deep peatlands (non-temperate)
                    | ((peat40_block >= 70) & (perm200_block >= 100)
-                      & ((lichen_block >= 15)
-                         | ((picmar_block >= 8) & (feather_block >= 15))
-                         | (picmar_block >= 18)
-                         | (bettre_block >= 8)))
+                      & (bioclim_block != 9) & elev_peat)
                    # Permafrost-influenced mineral or tussock tundra
-                   | ((regime_block == 2) & (peat20_block >= 70) & (peat40_block < 70)
+                   | ((regime_block == 2) & (peat20_block < 70) & (peat40_block < 70)
                       & (perm200_block >= 100)
-                      & ((np.isin(type_block, [272, 274])) | (wetsed_block >= 12)))
+                      & (np.isin(type_block, [272, 274]) | (wetsed_block >= 12)))
                    # Mineral discharge slope
-                   | ((regime_block == 2) (peat20_block >= 70) & (peat40_block < 70)
+                   | ((regime_block == 2) & (peat20_block < 70) & (peat40_block < 70)
                       & (bioclim_block != 1)
                       & ((mwcalama_block >= 12) | (wetsed_block >= 12))))
                 & (~np.isin(type_block, [205, 252, 254]))
@@ -352,14 +357,9 @@ if not os.path.exists(regime_corrected):
                 (raster_block == nodata_value)
                 # Shallow peatland in temperate zone
                 & (((peat20_block >= 70) & (peat40_block < 70) & (bioclim_block == 9))
-                   # Non-elevated deep peat underlain by permafrost
+                   # Deep peat in temperate zone, non-permafrost, or non-elevated
                    | ((peat40_block >= 70)
-                      & ~((lichen_block >= 15)
-                          | ((picmar_block >= 8) & (feather_block >= 15))
-                          | (picmar_block >= 18)
-                          | (bettre_block >= 8)))
-                   # Non-elevated deep peat not underlain by permafrost
-                   | (peat40_block >= 70) & (perm200_block < 100))
+                      & ((bioclim_block == 9) | (perm200_block < 100) | ~elev_peat)))
                 & (~np.isin(type_block, [205, 252, 254]))
                 & (surwater_block < 5)
                 & (tidal_block != 1),
@@ -368,7 +368,7 @@ if not os.path.exists(regime_corrected):
             # Re-assign E seasonally flooded/saturated
             raster_block = np.where(
                 (raster_block == nodata_value)
-                & ((peat20_block >= 70) | (np.isin(type_block, [205, 252, 254])))
+                & ((peat20_block >= 70) | (peat40_block >= 70) | (np.isin(type_block, [205, 252, 254])))
                 & ((surwater_block >= 5) & (surwater_block < 50))
                 & (tidal_block != 1),
                 5, raster_block)
@@ -426,8 +426,10 @@ if not os.path.exists(regime_corrected):
 
             # Assign X non-wetland
             raster_block = np.where(
-                (raster_block == nodata_value) & (regime_block == 0)
-                & (peat20_block < 70) & (peat40_block < 70),
+                (raster_block == nodata_value)
+                & ((regime_block == 0) | (np.isin(type_block, flood_mesic_types)))
+                & (peat20_block < 70) & (peat40_block < 70)
+                & (surwater_block == 0),
                 0, raster_block)
 
             # Remove image years prior to 2013 (except 2002 data in the northern Arctic)
@@ -630,11 +632,11 @@ if not os.path.exists(original_corrected):
 
             # Report progress
             count, progress = raster_block_progress(100, total_windows, count, progress)
-        end_timing(start_time)
+    end_timing(start_time)
 
-        # Close rasters
-        for raster in [area_raster, regime_raster, year_raster]:
-            raster.close()
+    # Close rasters
+    for raster in [area_raster, regime_raster, year_raster]:
+        raster.close()
 
 #### CONVERT ORIGINAL NWI WATER REGIME TO COG
 ####____________________________________________________
