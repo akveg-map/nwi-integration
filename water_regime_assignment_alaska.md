@@ -46,22 +46,28 @@ Each regime below is organized into a general ecohydrological description follow
 Freshwater regimes apply outside the zone of regular tidal influence. This precondition applies to all units below.
 
 #### `A` — Temporarily Flooded
-Temporarily flooded wetlands occur on mineral-soil active floodplains where annual spring ice melt or storm-driven overbank flows inundate the surface briefly (`< 4 weeks`) without prolonged surface water or peat accumulation (Viereck et al. 1993, Yarie et al. 1998, FGDC 2013). In boreal and Arctic Alaska, winter overflow ice accumulates on low floodplain terraces and produces brief meltwater flooding at the start of the growing season. The coarse to silty mineral substrates drain rapidly once the ice disappears. Early-successional bars, shrub terraces, and young establishing balsam poplar (*Populus balsamifera*) or black cottonwood (*Populus trichocarpa*) stands experience a flood interval `<= 2 years`, meeting wetland hydrology frequency criteria (USACE 2007) and corresponding to `A` or `C`. The dominance of tree species on active floodplain terraces indicates the transition to `Non-wetland` (although the long-term transition from active to inactive terraces can convert the system from `Non-wetland` to a `B` or `D` regime through peat and permafrost accumulation; Viereck et al. 1993, Jorgenson et al. 2026). By the time tree species become dominant on floodplain terraces, sediment accumulation raises terraces by at least `1–2 m`, lengthening the flood return interval beyond `3 years` (Viereck et al. 1993, Yarie et al. 1998). Barren, herbaceous, and riparian willow (*Salix* spp.) floodplain communities can each correspond to either `A` or `C`, depending on hydrologic indicators. Riparian alder (*Alnus* spp.) typically corresponds to `A`.
+Temporarily flooded wetlands occur on mineral-soil active floodplains where annual spring ice melt or storm-driven overbank flows inundate the surface briefly (`< 4 weeks`) without prolonged surface water or peat accumulation (Viereck et al. 1993, Yarie et al. 1998, FGDC 2013). In boreal and Arctic Alaska, winter overflow ice accumulates on low floodplain terraces and produces brief meltwater flooding at the start of the growing season. The coarse to silty mineral substrates drain rapidly once the ice disappears. Early-successional bars, shrub terraces, and young establishing balsam poplar (*Populus balsamifera*) or black cottonwood (*Populus trichocarpa*) stands experience a flood interval `<= 2 years`, meeting wetland hydrology frequency criteria (USACE 2007) and corresponding to `A` or `C`. The dominance of tree species on active floodplain terraces indicates the transition to `Non-wetland`. Sparse mature trees sometimes occur on low terraces, but do not surpass the cover of willows (*Salix* spp.). We use high willow cover `>= 15%`, or willow dominance, as an indicator of low terraces that meet wetland hydrology frequency criteria (USACE 2007). By the time mature trees become dominant on floodplain terraces, sediment accumulation raises terraces by at least `1–2 m`, lengthening the flood return interval beyond `3 years` (Viereck et al. 1993, Yarie et al. 1998). Barren, herbaceous, riparian shrub, and young or sparse tree floodplain communities can each correspond to either `A` or `C`, depending on hydrologic indicators. Older terraces with flood intervals `> 3 years` typically retain willow in the understory at `< 15%` cover. The long-term transition from active to inactive can convert a terrace from `Non-wetland` to a `B` or `D` regime through peat and permafrost accumulation with age (Viereck et al. 1993, Jorgenson et al. 2026).
 
 **Required Conditions (All):**
 
 1. Located on a mineral-soil active floodplain (`< 20 cm` organic thickness).
 2. Peak growing-season surface water is absent (`0%`).
 3. Seasonal inundation persists for `< 4 weeks` (sometimes briefly overlapping spring ice melt).
-4. Birch trees (*Betula* spp.), spruce (*Picea* spp.), and hemlock (*Tsuga* spp.) each have cover `< 8%`; poplar plus cottonwood cover is `< 8%` or `< 1.5 times` willow cover; vegetation is barren, herbaceous, or riparian shrub.
+
+**Partial Conditions (At Least One):**
+
+1. Willow cover `>= 15%` (indicating young terraces even in the presence of tree saplings or sparse trees)
+2. Dominance of riparian willow or alder (i.e., riparian shrub communities)
+3. Vegetation is barren or herbaceous
 
 #### `C` — Seasonally Flooded
 Seasonally flooded wetlands occur on mineral soils, active floodplains, and shallow organic topsoils (`< 20 cm`) where surface water persists for `>= 4 weeks` during the growing season before draining after water inputs cease (FGDC 2013). The primary indicators for `C` are hydrologic: either a detectable dynamic growing-season temporal proportion of surface water corresponding to the `>= 4 weeks` threshold or lingering peak growing-season surface water (`1–49%`). Terraces with mature poplar or cottonwood, establishing birch, spruce, or hemlock, or alder generally do not correspond to `C` (Viereck et al. 1993, Yarie et al. 1998). Deep peat soils (`>= 40 cm`) should not be assigned `C`, because their substrate remains saturated near the surface after ponding recedes (`E`).
 
 **Required Conditions (All):**
 
-1. Substrate is mineral soil or shallow organic topsoil (`< 20 cm`), excluding peat-forming polygonal tundra complexes.
+1. Substrate is mineral soil or shallow organic topsoil (`< 20 cm`).
 2. Peak growing-season surface water is `< 50%` to exclude `F` Semipermanently Flooded.
+3. Not part of a permafrost-driven tussock or polygonal tundra system, where shallow active layer retains near surface saturation (`E`).
 
 **Partial Conditions (At Least One):**
 
@@ -82,9 +88,10 @@ Seasonally saturated wetlands occur where the soil is saturated within `30 cm` o
 2. **Elevated deep peat:** Peat thickness is `>= 40 cm`, permafrost is within `1 m` of the surface, and vegetation indicators of elevated peatlands are present:
    lichen cover `>= 20%` | [black spruce cover `>= 10%` & feathermoss `>= 20%`] | black spruce cover `>= 20%` |
    birch tree cover `>= 10%`.
-3. **Permafrost-influenced mineral or tussock wetland:** Mineral soil (`< 20 cm` peat) underlain by permafrost within `1 m` of the soil surface without indicators of wetter regimes (`C`, `E`, `F`) and with one of the following:
-   tussock cottongrass cover `>= 15%` | wetland sedge/graminoid cover `>= 15%`.
-4. **Mineral discharge slope:** Mineral soil on a groundwater discharge slope with no peak-season surface water.
+3. **Permafrost-influenced mineral soil or tussock tundra:** Mineral soil (`< 20 cm` peat) underlain by permafrost within `1 m` of the soil surface without indicators of wetter regimes (`C`, `D`, `E`, `F`) and with one of the following:
+   *Calamagrostis* cover `>= 15%` | wetland sedge cover `>= 15%` | tussock tundra type
+4. **Mineral discharge slope:** Mineral soil on a groundwater discharge slope with no peak-season surface water. One of the following indicators is helpful for positive identification:
+   *Calamagrostis* cover `>= 15%` | wetland sedge cover `>= 15%` | wetland graminoid cover `>= 15%`
 5. **Post-fire active-layer wetting:** Former non-wetland underlain by pre-fire permafrost within `1 m` of the surface where a high-severity burn (corresponding to Monitoring Trends in Burn Severity MTBS Class 4; Eidenshink et al. 2007) occurred within the last `10 years`. No peak growing season surface water is present and slope `< 3°`. After the `10 year` interval of this rule, wetland status must be confirmed by other indicators to determine whether post-thaw drying or thermokarst collapse will occur.
 
 #### `D` — Continuously Saturated
@@ -100,19 +107,28 @@ Continuously saturated wetlands occur in non-elevated deep peatlands (`>= 40 cm`
 2. **Non-elevated deep peat:** Peat thickness is `>= 40 cm` and the site does not meet the criteria distinguishing permafrost-elevated deep peatlands assigned to `B`.
 
 #### `E` — Seasonally Flooded-Saturated
-Seasonally flooded-saturated wetlands occur on shallow or deep peat soils where partial surface water (`1–49%`) persists at peak growing season, reflecting more extensive inundation earlier in the growing season (FGDC 2013). By peak growing season, surface water is typically confined to microtopographic lows, such as hummock depressions, polygonal troughs, or polygonal low centers (Jorgenson et al. 2010, Jones et al. 2015, Shur et al. 2025, Jorgenson et al. 2026). Surface water may disappear by late growing season. Underlying peat retains moisture through capillary storage and low hydraulic conductivity (Letts et al. 2000, Rezanezhad et al. 2016). The near-surface soil remains continuously saturated even after surface water recedes, separating `E` from mineral-soil `C`.
+Seasonally flooded-saturated wetlands occur on shallow or deep peat soils where a discernable hydrological signal indicates that surface water occurs for `>= 4 weeks` of the growing season (FGDC 2013) or partial surface water (`1–49%`) persists at peak growing season, reflecting more extensive inundation earlier in the growing season. By peak growing season, surface water is typically confined to microtopographic lows, such as hummock depressions, polygonal troughs, or polygonal low centers (Jorgenson et al. 2010, Jones et al. 2015, Shur et al. 2025, Jorgenson et al. 2026). Surface water may disappear by late growing season. Underlying peat retains moisture through capillary storage and low hydraulic conductivity (Letts et al. 2000, Rezanezhad et al. 2016). The near-surface soil remains continuously saturated even after surface water recedes, separating `E` from mineral-soil `C`.
 
 **Required Conditions (All):**
 
 1. Substrate is shallow or deep peat (`>= 20 cm` peat thickness) or the landform is a peat-forming polygonal tundra complex storing water in troughs or low centers.
-2. Peak growing-season surface water is `1–49%`.
+
+**Partial Conditions (At Least One):**
+
+1. Peak growing-season surface water is `1–49%`.
+2. A temporal signal of flooding is detected for `20–74%` of the growing season, approximating the `> 4 week` minimum for `E`.
 
 #### `F` — Semipermanently Flooded
 Semipermanently flooded wetlands occur on either mineral or peat soils where surface water persists throughout most of the growing season in most years (FGDC 2013). At peak growing season, surface water dominates the ground area (`50–99%`). Because surface water dominance at peak growing season directly reflects persistent inundation, peak-season hydrology alone is sufficient to assign `F`.
 
 **Required Conditions (All):**
 
+1. Flooding coverage must be `>= 50%` of spatial unit. Semipermanent flooding that persists only in low microtopographic features of complexes (`< 50%` of spatial unit) should correspond to `E`.
+
+**Partial Conditions (At Least One):**
+
 1. Peak growing-season surface water is `50–99%` (regardless of substrate).
+2. A temporal signal of flooding is detected for `> 75%` of the growing season (regardless of substrate).
 
 #### `H` — Permanently Flooded
 Permanently flooded habitats maintain complete surface water cover (`100%`) throughout the growing season in all normal years (FGDC 2013). Whereas Cowardin specifies year-round inundation (FGDC 2013), this rule evaluates the ice-free growing season in Alaska. This regime includes both unvegetated open-water and vegetated aquatic beds or deep emergent marshes.
@@ -161,14 +177,14 @@ Irregularly flooded tidal wetlands are inundated less than daily, primarily duri
 2. Tidal marsh, beach, or barren vegetation community present.
 
 #### `R` — Seasonally Flooded-Tidal Fresh
-Seasonally Flooded-Tidal Fresh wetlands are equivalent to `C` but occur within the freshwater-tidal zone.
+Seasonally Flooded-Tidal Fresh wetlands are equivalent to `C` but occur within the freshwater-tidal zone. Match conditions for `C` floodplains and mineral soils in the freshwater-tidal zone to establish seasonally flooded estuarine floodplains as `R`.
 
 #### `S` — Temporarily Flooded-Tidal Fresh
 
-Temporarily flooded-tidal fresh wetlands are inundated less than daily ("*for a few days to a few weeks*"; FGDC 2013). This regime has been applied rarely in post-2013 NWI data.
+Temporarily flooded-tidal fresh wetlands are inundated less than daily ("*for a few days to a few weeks*"; FGDC 2013). Match conditions for `A` floodplains in the freshwater-tidal zone to establish temporarily flooded estuarine floodplains as `S`.
 
 #### `T` — Semipermanently Flooded-Tidal Fresh
-Semipermanently Flooded-Tidal Fresh wetlands are equivalent to `F` but occur within the freshwater-tidal zone.
+Semipermanently Flooded-Tidal Fresh wetlands are equivalent to `F` but occur within the freshwater-tidal zone. Match conditions for `F` in the freshwater-tidal zone to establish semipermanently flooded areas as `T`.
 
 ### Non-wetland
 

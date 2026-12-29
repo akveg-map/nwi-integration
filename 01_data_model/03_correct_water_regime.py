@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # Prepare NWI water regime
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-25
+# Last Updated: 2026-12-28
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: "Prepare NWI water regime" extracts the water regime code as the last capitalized letter in the NWI 'ATTRIBUTE' field and converts the water regimes to a raster.
 # ---------------------------------------------------------------------------
@@ -10,8 +10,12 @@
 # Set execution parameters
 nodata_value = -128
 
-# Import packages
+# Initialize environment
 import os
+os.environ['GDAL_CACHEMAX'] = '1024'
+os.environ['GDAL_MAX_DATASET_POOL_SIZE'] = '450'
+
+# Import packages
 import glob
 import time
 import collections
@@ -27,8 +31,6 @@ storage_client = storage.Client()
 
 # Configure GDAL
 gdal.UseExceptions()
-gdal.SetConfigOption('GDAL_CACHEMAX', '2048')
-gdal.SetConfigOption('GDAL_MAX_DATASET_POOL_SIZE', '450')
 
 #### SET UP DIRECTORIES, FILES, AND FIELDS
 ####____________________________________________________
@@ -58,6 +60,7 @@ year_input = os.path.join(source_folder, 'nwi_year_10m_3338.tif')
 bioclim_input = os.path.join(ancillary_folder, 'AlaskaYukon_VegetationRegions_10m_3338.tif')
 surwater_input = os.path.join(cover_folder, 'water_cvr_10m_3338.tif')
 dwwater_input = os.path.join(ancillary_folder, 'dw_water_10m_3338.tif')
+dwflooded_input = os.path.join(ancillary_folder, 'dw_flooded_10m_3338.tif')
 tidal_input = os.path.join(ancillary_folder, 'range_coast_10m_3338.tif')
 peat20_input = os.path.join(ancillary_folder, 'peat_20cm_v1p7_10m_3338.tif')
 peat40_input = os.path.join(ancillary_folder, 'peat_40cm_v1p7_10m_3338.tif')
@@ -68,6 +71,7 @@ feather_input = os.path.join(cover_folder, 'feather_cvr_10m_3338.tif')
 bettre_input = os.path.join(cover_folder, 'bettre_cvr_10m_3338.tif')
 wetsed_input = os.path.join(cover_folder, 'wetsed_cvr_10m_3338.tif')
 mwcalama_input = os.path.join(cover_folder, 'mwcalama_cvr_10m_3338.tif')
+ndsalix_input = os.path.join(cover_folder, 'ndsalix_cvr_10m_3338.tif')
 
 # Define intermediate files
 vrt_intermediate = os.path.join(source_folder, 'water_regime_int_10m_3338.vrt')
@@ -223,6 +227,7 @@ if not os.path.exists(regime_corrected):
     bioclim_raster = rasterio.open(bioclim_input)
     surwater_raster = rasterio.open(surwater_input)
     dwwater_raster = rasterio.open(dwwater_input)
+    dwflooded_raster = rasterio.open(dwflooded_input)
     tidal_raster = rasterio.open(tidal_input)
     peat20_raster = rasterio.open(peat20_input)
     peat40_raster = rasterio.open(peat40_input)
@@ -233,6 +238,7 @@ if not os.path.exists(regime_corrected):
     bettre_raster = rasterio.open(bettre_input)
     wetsed_raster = rasterio.open(wetsed_input)
     mwcalama_raster = rasterio.open(mwcalama_input)
+    ndsalix_raster = rasterio.open(ndsalix_input)
 
     # Correct NWI water regime
     with rasterio.open(regime_corrected, 'w', **output_profile) as dst:
@@ -263,6 +269,7 @@ if not os.path.exists(regime_corrected):
             bioclim_block = read_raster_block(bioclim_raster, window_bounds)
             surwater_block = read_raster_block(surwater_raster, window_bounds)
             dwwater_block = read_raster_block(dwwater_raster, window_bounds)
+            dwflooded_block = read_raster_block(dwflooded_raster, window_bounds)
             tidal_block = read_raster_block(tidal_raster, window_bounds)
             peat20_block = read_raster_block(peat20_raster, window_bounds)
             peat40_block = read_raster_block(peat40_raster, window_bounds)
@@ -273,17 +280,18 @@ if not os.path.exists(regime_corrected):
             bettre_block = read_raster_block(bettre_raster, window_bounds)
             wetsed_block = read_raster_block(wetsed_raster, window_bounds)
             mwcalama_block = read_raster_block(mwcalama_raster, window_bounds)
+            ndsalix_block = read_raster_block(ndsalix_raster, window_bounds)
 
             # Merge rare water regimes
             regime_block = np.where(regime_block == 12, 11, regime_block)
-            regime_block = np.where(regime_block == 17, 16, regime_block)
             regime_block = np.where(regime_block == 19, 11, regime_block)
             regime_block = np.where(regime_block == 15, 13, regime_block)
 
-            # Remove mesic types from all water regimes
+            # Remove mesic types (and mature forested floodplain terraces) from all water regimes
             regime_block = np.where(
                 (regime_block != 0)
-                & (np.isin(type_block, mesic_types + flood_mesic_types + omit_types)),
+                & ((np.isin(type_block, mesic_types + omit_types))
+                   | ((np.isin(type_block, flood_mesic_types)) & (ndsalix_block < 12))),
                 nodata_value, regime_block)
 
             # Remove wet, floodplain wet, and tussock types from non-wetland
@@ -291,36 +299,56 @@ if not os.path.exists(regime_corrected):
             regime_block = np.where(
                 (regime_block == 0)
                 & ((surwater_block > 0)
-                   | (np.isin(type_block, nonwetland_types))),
+                   | (np.isin(type_block, nonwetland_types))
+                   | ((np.isin(type_block, flood_mesic_types)) & (ndsalix_block >= 12))),
                 nodata_value, regime_block)
 
             # Initialize output block as nodata
             raster_block = np.full(regime_block.shape, nodata_value, dtype='int8')
 
+            # Constrain H permanently flooded
+            raster_block = np.where(
+                (raster_block == nodata_value) & (tidal_block != 1)
+                & (surwater_block == 100)
+                & (regime_block == 8),
+                8, raster_block)
+
+            # Constrain F semipermanently flooded
+            raster_block = np.where(
+                (raster_block == nodata_value) & (tidal_block != 1)
+                # Dominant peak growing season surface water indicates semipermanent flooding
+                & ((surwater_block >= 50)
+                   # Flooded vegetation dominant through growing season
+                   | (dwflooded_block >= 50))
+                & (surwater_block < 100)
+                & (regime_block == 6),
+                6, raster_block)
+
             # Re-assign A freshwater temporarily flooded (riverine)
             raster_block = np.where(
-                (raster_block == nodata_value)
-                & (np.isin(type_block, flood_wet_types))
-                & (peat20_block < 70) & (peat40_block < 70)
+                (raster_block == nodata_value) & (tidal_block != 1)
                 & (dwwater_block < 5) & (surwater_block == 0)
-                & (tidal_block != 1),
+                & (peat20_block < 70) & (peat40_block < 70)
+                # Floodplain vegetation with willow abundance indicating young terrace
+                & (((np.isin(type_block, flood_mesic_types)) & (ndsalix_block >= 12))
+                   # Floodplain vegetation is riparian shrub, herbaceous, or barren
+                   | (np.isin(type_block, flood_wet_types))),
                 1, raster_block)
 
             # Constrain and re-assign C freshwater seasonally flooded (mineral/riverine)
             raster_block = np.where(
-                (raster_block == nodata_value)
-                & ((regime_block == 3) | (np.isin(type_block, flood_wet_types)))
-                & (peat20_block < 70) & (peat40_block < 70)
+                (raster_block == nodata_value) & (tidal_block != 1)
                 & (((dwwater_block >= 5) & (surwater_block < 5))
                    | ((surwater_block >= 5) & (surwater_block < 50)))
-                & (~np.isin(type_block, [272, 274, 205, 252, 254]))
-                & (tidal_block != 1),
-                3, raster_block)
-            raster_block = np.where(
-                (raster_block == nodata_value) & (peat20_block < 70) & (peat40_block < 70)
-                & ((surwater_block >= 5) & (surwater_block < 50))
-                & (~np.isin(type_block, [272, 274, 205, 252, 254]))
-                & (tidal_block != 1),
+                & (peat20_block < 70) & (peat40_block < 70)
+                # Previously identified C
+                & ((regime_block == 3)
+                   # Floodplain vegetation with willow abundance indicating young terrace
+                   | ((np.isin(type_block, flood_mesic_types)) & (ndsalix_block >= 12))
+                   # Floodplain vegetation is riparian shrub, herbaceous, or barren
+                   | (np.isin(type_block, flood_wet_types)))
+                # Not a permafrost driven tussock or polygonal tundra system
+                & (~np.isin(type_block, [272, 274, 205, 252, 254])),
                 3, raster_block)
 
             # Assign elevated peat indicators for B and D determinations
@@ -328,106 +356,125 @@ if not os.path.exists(regime_corrected):
                     (lichen_block >= 15)
                     | ((picmar_block >= 8) & (feather_block >= 15))
                     | (picmar_block >= 18)
-                    | (bettre_block >= 8)
-            )
+                    | (bettre_block >= 8))
 
             # Constrain and re-assign B seasonally saturated
             raster_block = np.where(
-                (raster_block == nodata_value)
+                (raster_block == nodata_value) & (tidal_block != 1)
+                & ((surwater_block == 0) & ((dwflooded_block < 20) | (regime_block != 5)))
                 # Shallow peatlands (non-temperate)
                 & (((peat20_block >= 70) & (peat40_block < 70) & (bioclim_block != 9))
                    # Elevated deep peatlands (non-temperate)
                    | ((peat40_block >= 70) & (perm200_block >= 100)
                       & (bioclim_block != 9) & elev_peat)
-                   # Permafrost-influenced mineral or tussock tundra
+                   # Permafrost-influenced mineral soil
                    | ((regime_block == 2) & (peat20_block < 70) & (peat40_block < 70)
-                      & (perm200_block >= 100)
-                      & (np.isin(type_block, [272, 274]) | (wetsed_block >= 12)))
+                      & (perm200_block >= 100))
+                   # Permafrost-influenced tussock tundra on mineral soil
+                   | ((np.isin(type_block, [272, 274])) & (peat20_block < 70) & (peat40_block < 70)
+                      & (perm200_block >= 100))
                    # Mineral discharge slope
                    | ((regime_block == 2) & (peat20_block < 70) & (peat40_block < 70)
                       & (bioclim_block != 1)
                       & ((mwcalama_block >= 12) | (wetsed_block >= 12))))
-                & (~np.isin(type_block, [205, 252, 254]))
-                & (surwater_block == 0)
-                & (tidal_block != 1),
+                # Not a tussock bog or polygonal complex
+                & (~np.isin(type_block, [205, 252, 254])),
                 2, raster_block)
 
             # Re-assign D continuously saturated
             raster_block = np.where(
-                (raster_block == nodata_value)
+                (raster_block == nodata_value) & (tidal_block != 1)
+                & ((surwater_block < 5) & ((dwflooded_block < 20) | (regime_block != 5)))
                 # Shallow peatland in temperate zone
                 & (((peat20_block >= 70) & (peat40_block < 70) & (bioclim_block == 9))
                    # Deep peat in temperate zone, non-permafrost, or non-elevated
                    | ((peat40_block >= 70)
-                      & ((bioclim_block == 9) | (perm200_block < 100) | ~elev_peat)))
-                & (~np.isin(type_block, [205, 252, 254]))
-                & (surwater_block < 5)
-                & (tidal_block != 1),
+                      & ((bioclim_block == 9) | (perm200_block < 100) | ~elev_peat))
+                   # Tussock bog or polygonal complex
+                   | (np.isin(type_block, [205, 252, 254]))),
                 4, raster_block)
 
-            # Re-assign E seasonally flooded/saturated
+            # Constrain and re-assign E seasonally flooded/saturated
             raster_block = np.where(
-                (raster_block == nodata_value)
-                & ((peat20_block >= 70) | (peat40_block >= 70) | (np.isin(type_block, [205, 252, 254])))
-                & ((surwater_block >= 5) & (surwater_block < 50))
-                & (tidal_block != 1),
+                (raster_block == nodata_value) & (tidal_block != 1)
+                & (((surwater_block >= 5) & (surwater_block < 50))
+                   | ((dwflooded_block >= 20) & (regime_block == 5) & (surwater_block < 5)))
+                # Peatland
+                & ((peat20_block >= 70) | (peat40_block >= 70)
+                   # Permafrost driven tussock or polygonal tundra system
+                   | (np.isin(type_block, [272, 274, 205, 252, 254]))),
                 5, raster_block)
 
-            # Constrain F semipermanently flooded
+            # Constrain L (and V) subtidal
             raster_block = np.where(
-                (raster_block == nodata_value)
-                & ((surwater_block >= 50) & (surwater_block < 100))
-                & (tidal_block != 1),
-                6, raster_block)
-
-            # Constrain and re-assign H permanently flooded
-            raster_block = np.where(
-                (raster_block == nodata_value) & ((regime_block == 8) | (bioclim_block == 1))
-                & (surwater_block == 100)
-                & (tidal_block != 1),
-                8, raster_block)
-
-            # Constrain and re-assign L (and V) subtidal
-            raster_block = np.where(
-                (raster_block == nodata_value) & ((regime_block == 11) | (bioclim_block == 1))
+                (raster_block == nodata_value) & (tidal_block == 1)
                 & (surwater_block == 100) & (dwwater_block == 100)
-                & (tidal_block == 1),
+                & (regime_block == 11),
                 11, raster_block)
+
+            # Constrain T freshwater-tidal semipermanently flooded
+            raster_block = np.where(
+                (raster_block == nodata_value) & (tidal_block == 1)
+                # Dominant peak growing season surface water indicates semipermanent flooding
+                & ((surwater_block >= 50)
+                   # Flooded vegetation dominant through growing season
+                   | (dwflooded_block >= 50))
+                & (surwater_block < 100)
+                # Restrict to estuarine
+                & (np.isin(regime_block, [16, 17, 18])),
+                18, raster_block)
 
             # Constrain N (and Q) tidal regularly flooded
             raster_block = np.where(
-                (raster_block == nodata_value)
-                & (regime_block == 13)
+                (raster_block == nodata_value) & (tidal_block == 1)
                 & (((dwwater_block >= 5) & (dwwater_block < 100))
                    | ((surwater_block >= 70) & (surwater_block < 100)))
-                & (tidal_block == 1),
+                & (regime_block == 13),
                 13, raster_block)
 
             # Constrain P tidal irregularly flooded
             raster_block = np.where(
-                (raster_block == nodata_value)
-                & (regime_block == 14) & (dwwater_block < 5)
-                & (tidal_block == 1),
+                (raster_block == nodata_value) & (tidal_block == 1)
+                & (dwwater_block < 5)
+                & (regime_block == 14),
                 14, raster_block)
+
+            # Constrain and re-assign S freshwater-tidal temporarily flooded
+            raster_block = np.where(
+                (raster_block == nodata_value) & (tidal_block == 1)
+                & (dwwater_block < 5) & (surwater_block == 0)
+                & (peat20_block < 70) & (peat40_block < 70)
+                # Restrict to estuarine
+                & ((np.isin(regime_block, [16, 17, 18]))
+                   # Floodplain vegetation with willow abundance indicating young terrace
+                   & (((np.isin(type_block, flood_mesic_types)) & (ndsalix_block >= 12))
+                      # Floodplain vegetation is riparian shrub, herbaceous, or barren
+                      | (np.isin(type_block, flood_wet_types)))),
+                17, raster_block)
 
             # Constrain R freshwater-tidal seasonally flooded
             raster_block = np.where(
-                (raster_block == nodata_value)
-                & (regime_block == 16) & ((surwater_block > 0) & (surwater_block < 50))
-                & (tidal_block == 1),
+                (raster_block == nodata_value) & (tidal_block == 1)
+                & (((dwwater_block >= 5) & (surwater_block < 5))
+                   | ((surwater_block >= 5) & (surwater_block < 50)))
+                & (peat20_block < 70) & (peat40_block < 70)
+                # Restrict to estuarine
+                & (((np.isin(regime_block, [16, 17, 18]))
+                    # Floodplain vegetation with willow abundance indicating young terrace
+                    & (((np.isin(type_block, flood_mesic_types)) & (ndsalix_block >= 12))
+                       # Floodplain vegetation is riparian shrub, herbaceous, or barren
+                       | (np.isin(type_block, flood_wet_types))))
+                   # Retain original R
+                   | (regime_block == 16))
+                # Not a permafrost driven tussock or polygonal tundra system
+                & (~np.isin(type_block, [272, 274, 205, 252, 254])),
                 16, raster_block)
-
-            # Constrain T freshwater-tidal semipermanently flooded
-            raster_block = np.where(
-                (raster_block == nodata_value) & (regime_block == 18)
-                & ((surwater_block >= 50) & (surwater_block < 100))
-                & (tidal_block == 1),
-                18, raster_block)
 
             # Assign X non-wetland
             raster_block = np.where(
                 (raster_block == nodata_value)
-                & ((regime_block == 0) | (np.isin(type_block, flood_mesic_types)))
+                & ((regime_block == 0)
+                   | ((np.isin(type_block, flood_mesic_types)) & (ndsalix_block < 12)))
                 & (peat20_block < 70) & (peat40_block < 70)
                 & (surwater_block == 0),
                 0, raster_block)
@@ -452,9 +499,10 @@ if not os.path.exists(regime_corrected):
 
     # Close rasters
     for raster in [area_raster, regime_raster, type_raster, year_raster, bioclim_raster,
-                   surwater_raster, dwwater_raster, tidal_raster, peat20_raster,
-                   peat40_raster, perm200_raster, lichen_raster, picmar_raster,
-                   feather_raster, bettre_raster, wetsed_raster, mwcalama_raster]:
+                   surwater_raster, dwwater_raster, dwflooded_raster, tidal_raster,
+                   peat20_raster, peat40_raster, perm200_raster, lichen_raster,
+                   picmar_raster, feather_raster, bettre_raster, wetsed_raster,
+                   mwcalama_raster, ndsalix_raster]:
         raster.close()
 
 #### CONVERT REVISED NWI WATER REGIME TO COG

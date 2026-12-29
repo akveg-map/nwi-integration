@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------------------
 # Sample water regime points
 # Author: Timm Nawrocki, Alaska Center for Conservation Science
-# Last Updated: 2026-12-23
+# Last Updated: 2026-12-28
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: 'Sample water regime points' selects random training points from the corrected NWI water regime raster.
 # ---------------------------------------------------------------------------
@@ -9,8 +9,8 @@
 # Set execution parameters
 nodata_value = -128
 target_nonwet = 300000
-target_wet = 60000
-target_min = 20000
+target_wet = 100000
+target_min = 50000
 min_dist_m = 20
 oversample_factor = 2
 seed = 42
