@@ -1,9 +1,9 @@
 # ---------------------------------------------------------------------------
-# Sample water regime points
+# Sample revised water regime points
 # Author: Timm Nawrocki, Alaska Center for Conservation Science
-# Last Updated: 2026-12-28
+# Last Updated: 2026-12-29
 # Usage: Must be executed in a Python 3.12+ installation.
-# Description: 'Sample water regime points' selects random training points from the corrected NWI water regime raster.
+# Description: 'Sample revised water regime points' selects random training points from the revised NWI water regime raster.
 # ---------------------------------------------------------------------------
 
 # Set execution parameters
@@ -56,13 +56,9 @@ attribute_input = regime_input + '.vat.dbf'
 # Define output files
 output_layer = 'water_regime_training_3338'
 
-# Remove output layer if it exists
+# Remove output geopackage if it exists
 if os.path.exists(sample_geopackage):
-    try:
-        if output_layer in fiona.listlayers(sample_geopackage):
-            fiona.remove(sample_geopackage, layer=output_layer)
-    except Exception:
-        pass
+    os.remove(sample_geopackage)
 
 # Initialize reproducible random number generator
 rng = np.random.default_rng(seed)

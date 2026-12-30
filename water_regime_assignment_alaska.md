@@ -15,7 +15,7 @@
    * **Mineral soil / shallow organic topsoil:** `< 20 cm` peat thickness.
    * **Shallow peat:** `20–39 cm` peat thickness, accommodating histic epipedons over near-surface permafrost in boreal and Arctic Alaska (Soil Survey Staff 2022).
    * **Deep peat:** `>= 40 cm` peat thickness, relating approximately to established thresholds of Histosols and Histels (National Wetlands Working Group 1997, Soil Survey Staff 2022).
-3. **Near-Surface Saturation Threshold:** Water regimes in the Cowardin classification differentiate `B` Seasonally Saturated and `D` Continuously Saturated by the persistence of water table saturation *"near the surface"* (FGDC 2013). Following U.S. Army Corps of Engineers (USACE) wetland hydrology standards for the major rooting zone, we standardize "near the surface" at `30 cm` below the soil surface (USACE 2007). Thus, year-round saturation persistence at or above `30 cm` depth corresponds to `D` Continuously Saturated.
+3. **Near-Surface Saturation Threshold:** Water regimes in the Cowardin classification differentiate `B` Seasonally Saturated and `D` Continuously Saturated by the persistence of water table saturation *"near the surface"* (FGDC 2013). Following U.S. Army Corps of Engineers (USACE) wetland hydrology standards for the major rooting zone, we standardize "near the surface" at `30 cm` below the soil surface (USACE 2007). Thus, growing season saturation persistence at or above `30 cm` depth corresponds to `D` Continuously Saturated.
 4. **Surface Water:** Throughout this document, surface water refers to liquid water above the soil surface, regardless of overtopping vegetation canopy (rather than optical open water from an aerial perspective). Peak growing-season surface water indicates prolonged growing-season inundation (`C`, `E`, `F`, `H`). In freshwater systems, threshold ranges of peak growing-season surface water correspond to the following patterns (provisional tidal and freshwater-tidal thresholds are noted separately in the tidal section):
    * **Absent (`0%`):** Subsurface saturation or dry surface (`A`, `B`, `D`, or `Non-wetland`).
    * **Partial surface water (`1–49%`):** Surface water occurs in widespread microtopographic features, such as polygonal troughs or hummock depressions, or lingering pockets of surface water indicate seasonal flooding earlier in the growing season (`C`, `E`).
@@ -89,10 +89,12 @@ Seasonally saturated wetlands occur where the soil is saturated within `30 cm` o
    lichen cover `>= 20%` | [black spruce cover `>= 10%` & feathermoss `>= 20%`] | black spruce cover `>= 20%` |
    birch tree cover `>= 10%`.
 3. **Permafrost-influenced mineral soil or tussock tundra:** Mineral soil (`< 20 cm` peat) underlain by permafrost within `1 m` of the soil surface without indicators of wetter regimes (`C`, `D`, `E`, `F`) and with one of the following:
-   *Calamagrostis* cover `>= 15%` | wetland sedge cover `>= 15%` | tussock tundra type
+   *Calamagrostis* cover `>= 15%` | wetland sedge cover `>= 15%` | tussock tundra type†
 4. **Mineral discharge slope:** Mineral soil on a groundwater discharge slope with no peak-season surface water. One of the following indicators is helpful for positive identification:
    *Calamagrostis* cover `>= 15%` | wetland sedge cover `>= 15%` | wetland graminoid cover `>= 15%`
 5. **Post-fire active-layer wetting:** Former non-wetland underlain by pre-fire permafrost within `1 m` of the surface where a high-severity burn (corresponding to Monitoring Trends in Burn Severity MTBS Class 4; Eidenshink et al. 2007) occurred within the last `10 years`. No peak growing season surface water is present and slope `< 3°`. After the `10 year` interval of this rule, wetland status must be confirmed by other indicators to determine whether post-thaw drying or thermokarst collapse will occur.
+
+† *Note: Tussock tundra types, as delineated by the AKVEG Map, correspond to wetland water regimes across most post-2013 regional NWI projects in Alaska. This treatment is consistent with NRCS Ecological Site Descriptions for Arctic Foothills and Brooks Range hillslopes (e.g., R243XY201AK, R245XY201AK, and YX244X00A113; USDA NRCS 2024c, 2024d, 2024e), which group frozen tussock tundra slopes with wet, poorly drained soils related to permafrost-restricted drainage. Even so, tussock tundra can present a wetland versus non-wetland edge case on slopes with certain soil types; for example, Typic Aquiturbels are not always hydric because taxonomic aquic conditions are defined by a seasonal high water table within 50 cm rather than site-specific hydric soil status. Aligning with most post-2013 Alaska NWI photo-interpretation and these NRCS descriptions, the assignment rules consistently assign tussock tundra as wetland (`B` regime unless indicators of wetter conditions are present) because shallow permafrost impedes drainage of early-season active-layer thaw within the upper 30 cm of soil for extended periods early in the growing season. Tussock cottongrass (Eriophorum vaginatum) is assigned FACW status in Alaska, potentially reflecting localized non-wetland exceptions that occur on steeply drained, convex, or coarse-textured slopes with non-hydric soils. Splitting tussock tundra across `B` and `Non-wetland` may not be a practical convention for landscape-scale mapping, and accepting error on drier edge cases is preferable to potentially omitting legitimate wetlands.*
 
 #### `D` — Continuously Saturated
 Continuously saturated wetlands occur in non-elevated deep peatlands (`>= 40 cm`), such as collapse-scar bogs, flat bogs, and groundwater-discharge fens (Racine & Walters 1994, Jorgenson et al. 2001, Jorgenson et al. 2026), across all bioclimatic zones of Alaska. High capillary water retention and low hydraulic conductivity maintain saturation within `30 cm` of the surface throughout the growing season, even when the immediate moss surface dries in late summer (Letts et al. 2000, Rezanezhad et al. 2016). Shallow peatlands (`20–39 cm`) in the temperate bioclimatic zone should also conform to `D` because high growing-season precipitation prevents drying to `30 cm` (D'Amore et al. 2015). Surface water is absent at peak growing season (`0%`). Deep peatlands default to `D` unless they meet all criteria for permafrost-elevated deep peat (`B`) or exhibit peak-season surface water confirming `E`, `F`, or `H`.
@@ -177,14 +179,14 @@ Irregularly flooded tidal wetlands are inundated less than daily, primarily duri
 2. Tidal marsh, beach, or barren vegetation community present.
 
 #### `R` — Seasonally Flooded-Tidal Fresh
-Seasonally Flooded-Tidal Fresh wetlands are equivalent to `C` but occur within the freshwater-tidal zone. Match conditions for `C` floodplains and mineral soils in the freshwater-tidal zone to establish seasonally flooded estuarine floodplains as `R`.
+Seasonally Flooded-Tidal Fresh wetlands are equivalent to `C` but occur within the freshwater-tidal zone. Match conditions for `C` floodplains and mineral soils in the freshwater-tidal zone to establish seasonally flooded estuarine floodplains as `R`. This regime could be mapped in combination with `C` and then split using a freshwater-tidal saline zone.
 
 #### `S` — Temporarily Flooded-Tidal Fresh
 
-Temporarily flooded-tidal fresh wetlands are inundated less than daily ("*for a few days to a few weeks*"; FGDC 2013). Match conditions for `A` floodplains in the freshwater-tidal zone to establish temporarily flooded estuarine floodplains as `S`.
+Temporarily flooded-tidal fresh wetlands are inundated less than daily ("*for a few days to a few weeks*"; FGDC 2013). Match conditions for `A` floodplains in the freshwater-tidal zone to establish temporarily flooded estuarine floodplains as `S`. This regime could be mapped in combination with `A` and then split using a freshwater-tidal saline zone.
 
 #### `T` — Semipermanently Flooded-Tidal Fresh
-Semipermanently Flooded-Tidal Fresh wetlands are equivalent to `F` but occur within the freshwater-tidal zone. Match conditions for `F` in the freshwater-tidal zone to establish semipermanently flooded areas as `T`.
+Semipermanently Flooded-Tidal Fresh wetlands are equivalent to `F` but occur within the freshwater-tidal zone. Match conditions for `F` in the freshwater-tidal zone to establish semipermanently flooded areas as `T`. This regime could be mapped in combination with `F` and then split using a freshwater-tidal saline zone.
 
 ### Non-wetland
 
@@ -202,19 +204,19 @@ Non-wetlands represent terrestrial areas that do not correspond to wetland or de
 
 ## References
 
-Brown, D. R. N., Jorgenson, M. T., Kielland, K., Verbyla, D., Prakash, A., & Koch, J. (2016). Landscape effects of wildfire on permafrost distribution in interior Alaska derived from remote sensing. *Remote Sensing*, 8(8), 654. https://doi.org/10.3390/rs8080654
+Brown, D.R.N., M.T. Jorgenson, K. Kielland, D. Verbyla, A. Prakash, and J. Koch. 2016. Landscape effects of wildfire on permafrost distribution in interior Alaska derived from remote sensing. Remote Sensing. 8:654. Available: https://doi.org/10.3390/rs8080654
 
-Cowardin, L. M., Carter, V., Golet, F. C., & LaRoe, E. T. (1979). *Classification of wetlands and deepwater habitats of the United States* (FWS/OBS-79/31). U.S. Department of the Interior, Fish and Wildlife Service. https://www.epa.gov/sites/default/files/2017-05/documents/cowardin_1979.pdf
+Cowardin, L.M., V. Carter, F.C. Golet, and E.T. LaRoe. 1979. Classification of wetlands and deepwater habitats of the United States (FWS/OBS-79/31). U.S. Department of the Interior, Fish and Wildlife Service. Washington, D.C. 142 pp. Available: https://www.epa.gov/sites/default/files/2017-05/documents/cowardin_1979.pdf
 
-D'Amore, D. V., Edwards, R. T., Herendeen, P. A., Hood, E., & Fellman, J. B. (2015). Dissolved organic carbon fluxes from hydropedologic units in Alaskan coastal temperate rainforest watersheds. *Soil Science Society of America Journal*, 79(2), 378–388. https://research.fs.usda.gov/download/treesearch/49542.pdf
+D'Amore, D. V., R.T. Edwards, P.A. Herendeen, E. Hood, and J.B. Fellman. 2015. Dissolved organic carbon fluxes from hydropedologic units in Alaskan coastal temperate rainforest watersheds. Soil Science Society of America Journal. 79:378–388. Available: https://doi.org/10.2136/sssaj2014.09.0380
 
-Eidenshink, J., Schwind, B., Brewer, K., Zhu, Z.-L., Quayle, B., & Howard, S. (2007). A project for Monitoring Trends in Burn Severity. *Fire Ecology*, 3(1), 3–21. https://doi.org/10.4996/fireecology.0301003
+Eidenshink, J., B. Schwind, K. Brewer, Z.-L. Zhu, B. Quayle, and S. Howard. 2007. A project for Monitoring Trends in Burn Severity. Fire Ecology. 3:3–21. Available: https://doi.org/10.4996/fireecology.0301003
 
-Federal Geographic Data Committee [FGDC]. (2013). *Classification of wetlands and deepwater habitats of the United States* (FGDC-STD-004-2013, 2nd ed.). Wetlands Subcommittee, Federal Geographic Data Committee, and U.S. Fish and Wildlife Service. https://www.fws.gov/sites/default/files/documents/Classification-of-Wetlands-and-Deepwater-Habitats-of-the-United-States-2013.pdf
+FGDC. 2013. Classification of wetlands and deepwater habitats of the United States (FGDC-STD-004-2013, 2nd ed.). Wetlands Subcommittee, Federal Geographic Data Committee, and U.S. Fish and Wildlife Service. https://www.fws.gov/sites/default/files/documents/Classification-of-Wetlands-and-Deepwater-Habitats-of-the-United-States-2013.pdf
 
-Gibson, C. M., Chasmer, L. E., Thompson, D. K., Quinton, W. L., Flannigan, M. D., & Olefeldt, D. (2018). Wildfire as a major driver of recent permafrost thaw in boreal peatlands. *Nature Communications*, 9(1), 3041. https://doi.org/10.1038/s41467-018-05457-1
+Gibson, C.M., L.E. Chasmer, D.K. Thompson, W.L. Quinton, M.D. Flannigan, and D. Olefeldt. 2018. Wildfire as a major driver of recent permafrost thaw in boreal peatlands. Nature Communications. 9:3041. Available: https://doi.org/10.1038/s41467-018-05457-1
 
-Holloway, J. E., Lewkowicz, A. G., Douglas, T. A., Li, X., Turetsky, M. R., Baltzer, J. L., & Jin, H. (2020). Impact of wildfire on permafrost landscapes: A review of recent advances and future prospects. *Permafrost and Periglacial Processes*, 31(3), 371–382. https://doi.org/10.1002/ppp.2048
+Holloway, J.E., A.G. Lewkowicz, T.A. Douglas, X. Li, M.R. Turetsky, J.L. Baltzer, and H. Jin. 2020. Impact of wildfire on permafrost landscapes: A review of recent advances and future prospects. *Permafrost and Periglacial Processes*, 31(3), 371–382. https://doi.org/10.1002/ppp.2048
 
 Jones, B. M., Grosse, G., Arp, C. D., Miller, E., Liu, L., Hayes, D. J., & Larsen, C. F. (2015). Recent Arctic tundra fire initiates widespread thermokarst development. *Scientific Reports*, 5, 15865. https://doi.org/10.1038/srep15865
 
@@ -244,7 +246,13 @@ U.S. Army Corps of Engineers [USACE]. (2007). *Regional supplement to the Corps 
 
 USDA Natural Resources Conservation Service [USDA NRCS]. (2024a). *Field indicators of hydric soils in the United States: A guide for identifying and delineating hydric soils* (Version 9.0). https://www.nrcs.usda.gov/sites/default/files/2024-09/Field-Indicators-of-Hydric-Soils.pdf
 
-USDA Natural Resources Conservation Service [USDA NRCS]. (2024b). *Ecological site description F231XY169AK: Boreal Woodland Peat Frozen Flats (Provisional)* [Ecosystem Dynamics Interpretive Tool (EDIT)]. https://edit.sc.egov.usda.gov/catalogs/esd/231X/F231XY169AK
+USDA Natural Resources Conservation Service [USDA NRCS]. (2024b). Ecological site description F231XY169AK: Boreal Woodland Peat Frozen Flats (Provisional). [Ecosystem Dynamics Interpretive Tool (EDIT)]. https://edit.sc.egov.usda.gov/catalogs/esd/231X/F231XY169AK
+
+USDA Natural Resources Conservation Service [USDA NRCS]. (2024c). Ecological site description R243XY201AK: Arctic tussock gravelly frozen slopes. [Ecosystem Dynamics Interpretive Tool (EDIT)]. https://edit.sc.egov.usda.gov/catalogs/esd/243X/R243XY201AK
+
+USDA Natural Resources Conservation Service [USDA NRCS]. (2024d). Ecological site description R245XY201AK: Arctic tussock gravelly frozen slopes [Ecosystem Dynamics Interpretive Tool (EDIT)]. https://edit.sc.egov.usda.gov/catalogs/esd/245X/R245XY201AK
+
+USDA Natural Resources Conservation Service [USDA NRCS]. (2024e). Ecological site description YX244X00A113: Arctic Tussock Tundra Mountain Slopes [Ecosystem Dynamics Interpretive Tool (EDIT)]. https://edit.sc.egov.usda.gov/catalogs/esd/244X/YX244X00A113
 
 Viereck, L. A., Dyrness, C. T., Batten, A. R., & Wenzlick, K. J. (1992). *The Alaska vegetation classification* (General Technical Report PNW-GTR-286). U.S. Department of Agriculture, Forest Service, Pacific Northwest Research Station. https://research.fs.usda.gov/download/treesearch/6941.pdf
 
