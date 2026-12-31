@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # Prepare NWI water regime
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-28
+# Last Updated: 2026-12-30
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: "Prepare NWI water regime" extracts the water regime code as the last capitalized letter in the NWI 'ATTRIBUTE' field and converts the water regimes to a raster.
 # ---------------------------------------------------------------------------
@@ -74,13 +74,11 @@ mwcalama_input = os.path.join(cover_folder, 'mwcalama_cvr_10m_3338.tif')
 ndsalix_input = os.path.join(cover_folder, 'ndsalix_cvr_10m_3338.tif')
 
 # Define intermediate files
-vrt_intermediate = os.path.join(source_folder, 'water_regime_int_10m_3338.vrt')
+vrt_intermediate = os.path.join(source_folder, 'water_regime_inter_10m_3338.vrt')
 regime_corrected = os.path.join(source_folder, 'water_regime_corr_10m_3338.tif')
-original_corrected = os.path.join(source_folder, 'nwi_water_regime_corr_10m_3338.tif')
 
 # Define output files
-regime_output = os.path.join(source_folder, 'water_regime_10m_3338.tif')
-original_output = os.path.join(source_folder, 'nwi_water_regime_original_10m_3338.tif')
+regime_output = os.path.join(source_folder, 'water_regime_training_10m_3338.tif')
 
 # Define Cowardin water regime metadata -- value: (letter_code, is_tidal, description)
 regime_metadata = {
@@ -104,6 +102,30 @@ regime_metadata = {
     17: ('S', True,  'Temporarily Flooded-Tidal'),
     18: ('T', True,  'Semipermanently Flooded-Tidal'),
     19: ('V', True,  'Permanently Flooded-Tidal')
+}
+
+# Define water regime color dictionary
+color_dictionary = {
+    0: 'BDBEBE',
+    1: 'FFFFBE',
+    2: 'B4D79E',
+    3: 'E69800',
+    4: '448970',
+    5: '66CDAB',
+    6: '0084A8',
+    7: 'D7C29E',
+    8: 'BEE8FF',
+    9: 'D7C29E',
+    10: 'D7C29E',
+    11: '0070FF',
+    12: '6677CD',
+    13: '9EAAD7',
+    14: 'C29ED7',
+    15: 'C29ED7',
+    16: 'A80000',
+    17: 'FFBEBE',
+    18: 'A80084',
+    19: '4C0073'
 }
 
 # Define AKVEG non-wetland types
@@ -617,184 +639,39 @@ cpg_gcs_output = f'{gcs_base}/source_data/{os.path.basename(cpg_output)}'
 upload_to_gcs(cpg_output, cpg_gcs_output, storage_client)
 end_timing(start_time)
 
-#### CORRECT ORIGINAL NWI WATER REGIME
+#### CREATE COLOR MAPS
 ####____________________________________________________
-if not os.path.exists(original_corrected):
-    print('Correcting original NWI water regime...')
-    start_time = time.time()
+print('Writing colormap...')
+start_time = time.time()
 
-    # Prepare output data profile
-    area_raster = rasterio.open(area_input)
-    output_profile = area_raster.profile.copy()
-    output_profile.update({
-        'count': 1,
-        'nodata': nodata_value,
-        'dtype': 'int8',
-        'compress': 'lzw',
-        'bigtiff': 'YES',
-        'tiled': True,
-        'blockxsize': 512,
-        'blockysize': 512
-    })
+# Define output file
+colormap_name = os.path.splitext(os.path.basename(regime_output))[0] + '.clr'
+colormap_output = os.path.join(output_folder, colormap_name)
+colormap_gcs_output = f'{gcs_base}/source_data/{colormap_name}'
 
-    # Prepare raster data
-    regime_raster = rasterio.open(vrt_intermediate)
-    year_raster = rasterio.open(year_input)
+# Remove colormap if it exists
+if os.path.exists(colormap_output):
+    os.remove(colormap_output)
 
-    # Correct original NWI water regime
-    with rasterio.open(original_corrected, 'w', **output_profile) as dst:
-        # Find number of raster blocks
-        window_list = [window for _, window in dst.block_windows(1)]
-        total_windows = len(window_list)
-        count, progress = 1, 0
+# Read valid raster values from the attribute table
+valid_values = set()
+attribute_read = dbf.Table(regime_attribute)
+attribute_read.open(mode=dbf.READ_ONLY)
+for record in attribute_read:
+    valid_values.add(int(record.VALUE))
+attribute_read.close()
 
-        # Iterate processing through raster blocks
-        for window in window_list:
+# Write colormap from color_dictionary for values present in the raster
+with open(colormap_output, 'w') as f:
+    for value in sorted(color_dictionary.keys()):
+        if value in valid_values:
+            hex_str = str(color_dictionary[value]).strip().lstrip('#')
+            r, g, b = tuple(int(hex_str[i:i + 2], 16) for i in (0, 2, 4))
+            f.write(f'{int(value)} {r} {g} {b}\n')
+end_timing(start_time)
 
-            # Load area block
-            area_block = area_raster.read(1, window=window, masked=False)
-
-            # Skip reading other rasters if block is entirely outside study area
-            if not np.any(area_block == 1):
-                dst.write(np.full(area_block.shape, nodata_value, dtype='int8'), 1, window=window)
-                count, progress = raster_block_progress(100, total_windows, count, progress)
-                continue
-
-            # Compute bounds of the current output window
-            window_bounds = rasterio.windows.bounds(window, area_raster.transform)
-
-            # Load raster blocks
-            regime_block = read_raster_block(regime_raster, window_bounds)
-            year_block = read_raster_block(year_raster, window_bounds)
-
-            # Set image year of 0 to nodata
-            raster_block = np.where(
-                (year_block == 0) | (year_block == -32768),
-                nodata_value, regime_block)
-
-            # Enforce study area boundary
-            raster_block = np.where(area_block == 1, raster_block, nodata_value)
-
-            # Write results
-            dst.write(raster_block.astype('int8'), 1, window=window)
-
-            # Report progress
-            count, progress = raster_block_progress(100, total_windows, count, progress)
-    end_timing(start_time)
-
-    # Close rasters
-    for raster in [area_raster, regime_raster, year_raster]:
-        raster.close()
-
-#### CONVERT ORIGINAL NWI WATER REGIME TO COG
-####____________________________________________________
-if not os.path.exists(original_output):
-    print('Converting original raster to cloud-optimized geotiff...')
-    start_time = time.time()
-
-    # Set translation options for GDAL COG driver
-    cog_options = gdal.TranslateOptions(
-        format='COG',
-        outputType=gdal.GDT_Int8,
-        creationOptions=[
-            'COMPRESS=DEFLATE',
-            'PREDICTOR=NO',
-            'BLOCKSIZE=512',
-            'NUM_THREADS=ALL_CPUS',
-            'BIGTIFF=YES',
-            'RESAMPLING=NEAREST',
-            'OVERVIEW_RESAMPLING=MODE'
-        ]
-    )
-
-    # Translate raster to cloud-optimized geotiff
-    cog_ds = gdal.Translate(original_output, original_corrected, options=cog_options)
-    cog_ds = None
-    end_timing(start_time)
-
-    # Upload post-processed raster to GCS
-    print('Uploading cloud-optimized geotiff to Google Cloud...')
-    start_time = time.time()
-    original_gcs_output = f'{gcs_base}/source_data/{os.path.basename(original_output)}'
-    upload_to_gcs(original_output, original_gcs_output, storage_client)
-    end_timing(start_time)
-
-#### BUILD ORIGINAL RASTER ATTRIBUTE TABLE
-####____________________________________________________
-
-# Specify attribute table file path
-attribute_output = original_output + '.vat.dbf'
-
-# Create original attribute table if it does not already exist
-if not os.path.exists(attribute_output):
-    # Define new collection counter
-    value_counts = collections.Counter()
-
-    # Read raster blocks to build attribute values and counts
-    print('Building value histogram...')
-    start_time = time.time()
-    with rasterio.open(original_output) as regime_raster:
-        window_list = [window for _, window in regime_raster.block_windows(1)]
-        total_windows = len(window_list)
-        count = 1
-        progress = 0
-
-        for window in window_list:
-            input_block = regime_raster.read(1, window=window, masked=True)
-            input_data = input_block.compressed()
-            if input_data.size > 0:
-                vals, cnts = np.unique(input_data, return_counts=True)
-                for v, c in zip(vals, cnts):
-                    value_counts[int(v)] += int(c)
-            count, progress = raster_block_progress(100, total_windows, count, progress)
-
-    # Raise error for empty output
-    if not value_counts:
-        raise RuntimeError('Raster contains no valid data.')
-
-    # Convert counter to sorted list
-    print('Building raster attribute table...')
-    unique_values = sorted(value_counts.keys())
-
-    # Define DBF table fields ('L' = Boolean/Logical)
-    attribute_table = dbf.Table(
-        attribute_output,
-        'VALUE N(10,0); COUNT N(15,0); WTR_RGM C(10); TIDAL L; DESCRIPT C(254)',
-        codepage='utf8'
-    )
-
-    # Write attribute table
-    attribute_table.open(mode=dbf.READ_WRITE)
-    for value in unique_values:
-        pixel_count = value_counts[value]
-
-        # Retrieve the attributes for the current value
-        if int(value) in regime_metadata:
-            regime, tidal, description = regime_metadata[int(value)]
-        else:
-            regime, tidal, description = '', False, ''
-
-        # Append the row matching the DBF field definition sequence
-        attribute_table.append((
-            int(value),
-            int(pixel_count),
-            regime,
-            tidal,
-            description
-        ))
-    attribute_table.close()
-    end_timing(start_time)
-
-    # Create a .cpg file to guarantee ArcGIS Pro reads the encoding correctly
-    cpg_output = original_output + '.vat.cpg'
-    with open(cpg_output, 'w') as cpg_file:
-        cpg_file.write('UTF-8')
-
-    # Upload post-processed attribute table and cpg to GCS
-    print('Uploading attribute table and cpg to Google Cloud...')
-    start_time = time.time()
-    attribute_gcs_output = f'{gcs_base}/source_data/{os.path.basename(attribute_output)}'
-    upload_to_gcs(attribute_output, attribute_gcs_output, storage_client)
-    cpg_gcs_output = f'{gcs_base}/source_data/{os.path.basename(cpg_output)}'
-    upload_to_gcs(cpg_output, cpg_gcs_output, storage_client)
-    end_timing(start_time)
+# Upload colormap to GCS
+print('Uploading colormap to Google Cloud...')
+start_time = time.time()
+upload_to_gcs(colormap_output, colormap_gcs_output, storage_client)
+end_timing(start_time)

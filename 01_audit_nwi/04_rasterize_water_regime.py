@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # Rasterize NWI water regime
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-20
+# Last Updated: 2026-12-21
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: "Rasterize NWI water regime" extracts the water regime code as the last capitalized letter in the NWI 'ATTRIBUTE' field and converts the water regimes to a raster using 10 km tiles.
 # ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # Assign EPSG 3338
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-19
+# Last Updated: 2026-12-20
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: "Assign EPSG 3338" registers the projection to the corresponding EPSG code for all feature classes in the NWI Alaska geopackage (downloaded from FWS).
 # ---------------------------------------------------------------------------

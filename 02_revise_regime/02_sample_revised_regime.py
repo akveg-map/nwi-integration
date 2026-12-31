@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------------------
 # Sample revised water regime points
 # Author: Timm Nawrocki, Alaska Center for Conservation Science
-# Last Updated: 2026-12-29
+# Last Updated: 2026-12-30
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: 'Sample revised water regime points' selects random training points from the revised NWI water regime raster.
 # ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------------------
 # Extract covariate values to revised sample
 # Author: Timm Nawrocki, Alaska Center for Conservation Science
-# Last Updated: 2026-12-29
+# Last Updated: 2026-12-30
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: 'Extract covariate values to revised sample' extracts covariate values to the sample points generated from the revised water regime data for a set of multi-seasonal Sentinel-1 and -2 covariates and additional single band hydrographic, topographic, and climate covariates.
 # ---------------------------------------------------------------------------

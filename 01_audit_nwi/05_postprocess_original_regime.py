@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # Postprocess NWI water regime
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-29
+# Last Updated: 2026-12-30
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: "Postprocess NWI water regime" merges all of the rasterized water regime tiles into an full water regime raster covering all NWI data and a post-2013 water covering just the modern NWI data.
 # ---------------------------------------------------------------------------
@@ -551,9 +551,11 @@ for label, attribute_path, colormap_path in colormap_targets:
 
     # Read valid raster values from the attribute table
     valid_values = set()
-    with dbf.Table(attribute_path).open(mode=dbf.READ_ONLY) as attribute_read:
-        for record in attribute_read:
-            valid_values.add(int(record.VALUE))
+    attribute_read = dbf.Table(attribute_path)
+    attribute_read.open(mode=dbf.READ_ONLY)
+    for record in attribute_read:
+        valid_values.add(int(record.VALUE))
+    attribute_read.close()
 
     # Write Esri ASCII colormap from color_dictionary for values present in the raster
     with open(colormap_path, 'w') as f:
@@ -562,7 +564,6 @@ for label, attribute_path, colormap_path in colormap_targets:
                 hex_str = str(color_dictionary[value]).strip().lstrip('#')
                 r, g, b = tuple(int(hex_str[i:i + 2], 16) for i in (0, 2, 4))
                 f.write(f'{int(value)} {r} {g} {b}\n')
-        f.write('END\n')
     end_timing(start_time)
 
     # Upload colormap to GCS

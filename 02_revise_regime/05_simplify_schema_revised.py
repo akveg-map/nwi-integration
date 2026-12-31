@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------------------
 # Simplify water regime schema
 # Author: Timm Nawrocki, Alaska Center for Conservation Science
-# Last Updated: 2026-12-29
+# Last Updated: 2026-12-30
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: 'Simplify water regime schema' simplify water regime schema to merge freshwater-tidal regimes into their equivalent freshwater regimes until a saline zonation for the state is produced, which may be integrated as a new covariate or applied as a post-hoc zonal split.
 # ---------------------------------------------------------------------------

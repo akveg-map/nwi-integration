@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # Train and validate random forest multiclassification
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-29
+# Last Updated: 2026-12-30
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: 'Train and validate random forest multiclassification' trains, exports, and validates a random forest classifier for NWI water regime classes using 100 km spatial block cross-validation.
 # ---------------------------------------------------------------------------

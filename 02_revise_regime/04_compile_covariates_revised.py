@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------------------
 # Compile covariate data
 # Author: Timm Nawrocki, Alaska Center for Conservation Science
-# Last Updated: 2026-12-23
+# Last Updated: 2026-12-30
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: 'Compile covariate data' compiles covariate values from all extracted 10 km blocks into a single model-ready parquet file.
 # ---------------------------------------------------------------------------

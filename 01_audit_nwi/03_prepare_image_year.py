@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # Prepare NWI image year
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-20
+# Last Updated: 2026-12-21
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: "Prepare NWI image year" converts the image year field from the NWI Alaska metadata layer to a raster.
 # ---------------------------------------------------------------------------

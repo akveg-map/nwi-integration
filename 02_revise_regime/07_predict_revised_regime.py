@@ -2,216 +2,328 @@
 # ---------------------------------------------------------------------------
 # Predict revised water regime
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-29
+# Last Updated: 2026-12-30
 # Usage: Must be executed in a Python 3.12+ installation.
-# Description: 'Predict revised water regime' predicts and post-processes a trained random forest model of water regimes based on revised training data.
+# Description: 'Predict revised water regime' predicts a trained random forest model of water regimes based on revised training data.
 # ---------------------------------------------------------------------------
+
+# Define execution parameters
+processors = 24
+processor = 1
+nodata_dst = -128
+nodata_src = -32768
 
 # Import packages
 import os
 import time
-import math
+from contextlib import ExitStack
 import numpy as np
 import pandas as pd
+import geopandas as gpd
 import rasterio
 import joblib
-from osgeo import gdal
 from google.cloud import storage
 from akutils import *
-
-# Define nodata value
-nodata_value = -128
-
-# Set random state
-random_state = 314
 
 #### SET UP DIRECTORIES, FILES, AND FIELDS
 ####____________________________________________________
 
-# Initialize GCS Client
+# Initialize GCS client
 storage_client = storage.Client()
 
-# Define GCS base name
-gcs_base = 'gs://regional-nomebeaver'
-
-# Define final GCS path for the output
-output_name = 'surficial_pre_2m_3338.tif'
-final_gcs_output = f'{gcs_base}/surficial_data/{output_name}'
+# Define GCS paths
+gcs_base = 'gs://akveg-data'
+gcs_covariate_base = f'{gcs_base}/foliar_cover_v2p1/rasters_covariates'
+gcs_output_base = f'{gcs_base}/wetlands_v2p1/regime_gridded'
 
 # Set root directory
 drive = '/home'
 root_folder = 'twnawrocki'
 
 # Define folder structure
-region_folder = os.path.join(drive, root_folder, 'regional_nomebeaver/region_data')
-model_folder = os.path.join(drive, root_folder, 'regional_nomebeaver/surficial_model')
-surficial_folder = os.path.join(drive, root_folder, 'regional_nomebeaver/surficial_data')
-covariate_folder = os.path.join(drive, root_folder, 'regional_nomebeaver/covariate_data')
-image_folder = os.path.join(drive, root_folder, 'regional_nomebeaver/imagery')
+region_folder = os.path.join(drive, root_folder, 'data_input/region_data')
+region_geopackage = os.path.join(region_folder, 'region_data_3338.gpkg')
+model_folder = os.path.join(drive, root_folder, 'data_output/model_regime_value')
+covariate_folder = os.path.join(drive, root_folder, 'data_input/covariate_data')
+cover_folder = os.path.join(drive, root_folder, 'data_input/foliar_data')
+ancillary_folder = os.path.join(drive, root_folder, 'data_input/ancillary_data')
+output_folder = os.path.join(drive, root_folder, 'data_output/regime_gridded')
 
 # Define input files
-area_input = os.path.join(region_folder, 'nomebeaver_domain_2m_3338.tif')
-classifier_input = os.path.join(model_folder, 'surficial_classifier.joblib')
-zonal_input = os.path.join(covariate_folder, 'covariates_zonal_2m_3338.tif')
-image_input = os.path.join(image_folder, 'composite_2m_3338.tif')
+area_input = os.path.join(region_folder, 'alaska_domain_v2p1_10m_3338.tif')
+grid_layer = 'tiles_010_v2p1_3338'
+domain_layer = 'alaska_domain_v2p1_3338'
+classifier_input = os.path.join(model_folder, 'revised_regime_classifier.joblib')
 
-# Define intermediate files
-surficial_intermediate = os.path.join(surficial_folder, 'surficial_inter_2m_3338.tif')
+# Define covariate sets (default predictor_anc matches 01b_validate_revised_regime.py)
+predictor_env = ['coast', 'stream', 'river', 'wetness',
+                 'elevation', 'exposure', 'heatload', 'position',
+                 'aspect', 'relief', 'roughness', 'slope',
+                 'summer', 'january', 'precip']
+predictor_s1 = ['s1_1_vha', 's1_1_vhd', 's1_1_vva', 's1_1_vvd',
+                's1_2_vha', 's1_2_vhd', 's1_2_vva', 's1_2_vvd',
+                's1_3_vha', 's1_3_vhd', 's1_3_vva', 's1_3_vvd']
+predictor_s2 = [f's2_{i}_{band}' for i in range(1, 6) for band in
+                ['blue', 'green', 'red', 'redge1', 'redge2', 'redge3', 'nir',
+                 'redge4', 'swir1', 'swir2', 'nbr', 'ngrdi', 'ndmi', 'ndsi',
+                 'ndvi', 'ndwi']]
+predictor_cvr = ['alnus', 'bderishr', 'beach', 'betshr', 'bettre', 'brotre',
+                 'dryas', 'dsalix', 'empnig', 'erivag', 'feather', 'forb', 'gramin',
+                 'halgra', 'lichen', 'mwcalama', 'ndsalix', 'neetre', 'nerishr',
+                 'picgla', 'picmar', 'picsit', 'poptre', 'populbt', 'rhoshr',
+                 'rubspe', 'sphagn', 'tsuhet', 'tsumer', 'vaculi', 'vacvit',
+                 'water', 'wetforb', 'wetsed']
+predictor_anc = ['relelev_32_10k']
+predictor_soil = ['peat_20cm', 'peat_40cm', 'permafrost_200cm']
 
-# Define output files
-surficial_output = os.path.join(surficial_folder, output_name)
+# Separate tile-staged bands from full-domain VM rasters
+predictor_tile = predictor_env + predictor_s1 + predictor_s2
+predictor_all = predictor_tile + predictor_cvr + predictor_anc + predictor_soil
 
-#### PREPARE MODEL AND COVARIATES
+# Map all known full-domain cover, ancillary, and soil predictor names to local raster paths
+external_raster_paths = {}
+for band in predictor_cvr:
+    external_raster_paths[band] = os.path.join(cover_folder, f'{band}_cvr_10m_3338.tif')
+for band in predictor_anc:
+    external_raster_paths[band] = os.path.join(ancillary_folder, f'{band}_10m_3338.tif')
+for band in predictor_soil:
+    external_raster_paths[band] = os.path.join(ancillary_folder, f'{band}_v1p7_10m_3338.tif')
+
+#### LOAD MODEL AND RESOLVE REQUIRED FEATURES
 ####____________________________________________________
-
-# Load classifier
-print('Loading model and identifying features...')
-classifier = joblib.load(classifier_input)
-
-# Retrieve exact feature names and order expected by trained model
-model_features = list(classifier.feature_names_in_)
-
-# Define image composite predictor names
-predictor_comp = ['comp_blue', 'comp_green', 'comp_red', 'comp_nir', 'comp_ndwi', 'comp_ndvi']
-
-# Separate zonal predictors from composite predictors
-predictor_zonal = [feat for feat in model_features if feat not in predictor_comp]
-
-# Identify band indices for zonal input raster
-with rasterio.open(zonal_input) as src:
-    raster_band_map = {desc: idx for idx, desc in enumerate(src.descriptions, start=1) if desc}
-    try:
-        selected_bands = [raster_band_map[name] for name in predictor_zonal]
-    except KeyError as e:
-        raise KeyError(f'Requested zonal predictor {e} was not found in raster band descriptions.')
-
-#### RUN MODEL PREDICTION
-####____________________________________________________
-print('Predicting output raster...')
+print('Loading model and resolving required features...')
 start_time = time.time()
 
-# Prepare output profile
-area_raster = rasterio.open(area_input)
-output_profile = area_raster.profile.copy()
-output_profile.update({
-        'count': 1,
-        'nodata': nodata_value,
-        'dtype': 'int8',
-        'compress': 'lzw',
-        'bigtiff': 'YES',
-        'tiled': True,
-        'blockxsize': 512,
-        'blockysize': 512
-    })
+# Load the previously trained classifier
+if not os.path.exists(classifier_input):
+    raise FileNotFoundError(f'Missing trained classifier: {classifier_input}')
+classifier = joblib.load(classifier_input)
+classifier.set_params(n_jobs=2)
 
-# Prepare raster data
-zonal_raster = rasterio.open(zonal_input)
-image_raster = rasterio.open(image_input)
+# Retrieve feature names if fitted on a dataframe; otherwise fall back to predictor_all
+has_feature_names = hasattr(classifier, 'feature_names_in_')
+if has_feature_names:
+    model_features = list(classifier.feature_names_in_)
+else:
+    model_features = list(predictor_all)
+    if hasattr(classifier, 'n_features_in_') and len(model_features) != classifier.n_features_in_:
+        raise ValueError(
+            f'Classifier expects {classifier.n_features_in_} features, but predictor_all defines {len(model_features)}. Verify predictor_anc (e.g., whether dw_water/dw_flooded/dw_barren were included).'
+        )
 
-# Predict model results by raster block
-with rasterio.open(surficial_intermediate, 'w', **output_profile) as dst:
-    # Initiate raster block count
-    window_list = [window for block_index, window in area_raster.block_windows(1)]
-    count = 1
-    progress = 0
+# Partition required model features into tile-staged bands vs. local full-domain rasters
+tile_feature_set = set(predictor_tile)
+unknown_features = [
+    f for f in model_features
+    if f not in tile_feature_set and f not in external_raster_paths
+]
+if unknown_features:
+    raise ValueError(f'Model requires unrecognized feature(s): {unknown_features}')
+required_tile_bands = [f for f in model_features if f in tile_feature_set]
+required_external_bands = [f for f in model_features if f in external_raster_paths]
 
-    # Predict each block
-    for block_index, window in area_raster.block_windows(1):
-        # Read study area block
-        area_block = area_raster.read(1, window=window)
-        rows, cols = area_block.shape
+# Pre-compute column positions in the model feature matrix for tile and external bands
+feature_index_map = {name: idx for idx, name in enumerate(model_features)}
+tile_col_indices = [feature_index_map[b] for b in required_tile_bands]
+ext_band_cols = [(b, feature_index_map[b]) for b in required_external_bands]
 
-        # Skip prediction if block contains no valid study area pixels
-        if not np.any(area_block == 1):
-            response_2d = np.full((rows, cols), nodata_value, dtype=np.int8)
-            dst.write(response_2d, window=window, indexes=1)
-            count, progress = raster_block_progress(100, len(window_list), count, progress)
-            continue
+# Verify study area raster and all required full-domain rasters exist on VM before starting
+required_rasters = [area_input] + [external_raster_paths[b] for b in required_external_bands]
+missing_rasters = [path for path in required_rasters if not os.path.exists(path)]
+if missing_rasters:
+    raise FileNotFoundError(
+        f'Missing {len(missing_rasters)} required full-domain raster(s):\n'
+        + '\n'.join(f'\t{p}' for p in missing_rasters)
+    )
+print(f'Resolved {len(model_features)} model features ({len(required_tile_bands)} tile bands, {len(required_external_bands)} full-domain rasters).')
+end_timing(start_time)
 
-        # Read selected zonal covariate bands (3D: bands, rows, cols)
-        zonal_block = zonal_raster.read(indexes=selected_bands, window=window)
-
-        # Read image composite bands (3D: bands, rows, cols)
-        image_block = image_raster.read(window=window)
-        comp_blue = image_block[0]
-        comp_green = image_block[1]
-        comp_red = image_block[2]
-        comp_nir = image_block[3]
-
-        # Calculate normalized difference indices
-        comp_ndwi = calc_normalized_index(comp_green, comp_nir)
-        comp_ndvi = calc_normalized_index(comp_nir, comp_red)
-
-        # Reshape spatial blocks into 2D tabular features (pixels, features)
-        n_pixels = rows * cols
-        zonal_2d = zonal_block.reshape(len(selected_bands), n_pixels).T
-        image_2d = np.column_stack([
-            comp_blue.ravel(),
-            comp_green.ravel(),
-            comp_red.ravel(),
-            comp_nir.ravel(),
-            comp_ndwi.ravel(),
-            comp_ndvi.ravel()
-        ])
-
-        # Combine zonal and image features into single array
-        X_array = np.hstack([zonal_2d, image_2d])
-
-        # Build covariate dataframe with proper column headers and order
-        X_data = pd.DataFrame(X_array, columns=predictor_zonal + predictor_comp)
-        X_data = X_data[model_features].fillna(0)
-
-        # Predict multiclassification results
-        response_class = classifier.predict(X_data)
-
-        # Reshape 1D predictions to 2D spatial block
-        response_2d = response_class.reshape(rows, cols).astype(np.int8)
-
-        # Enforce study area boundary mask
-        response_2d = np.where(area_block == 1, response_2d, nodata_value)
-
-        # Write predicted block to intermediate dataset
-        dst.write(response_2d, window=window, indexes=1)
-
-        # Report progress
-        count, progress = raster_block_progress(100, len(window_list), count, progress)
-
-    end_timing(start_time)
-
-# Close rasters
-for raster in [area_raster, zonal_raster, image_raster]:
-    raster.close()
-
-#### EXPORT CLOUD-OPTIMIZED GEOTIFF
+#### IDENTIFY PREDICTION GRIDS
 ####____________________________________________________
+print('Identifying prediction grids...')
+start_time = time.time()
 
-# Set translation options for GDAL COG driver
-cog_options = gdal.TranslateOptions(
-    format='COG',
-    creationOptions=[
-        'COMPRESS=DEFLATE',
-        'PREDICTOR=NO',
-        'BLOCKSIZE=512',
-        'NUM_THREADS=ALL_CPUS',
-        'BIGTIFF=YES',
-        'RESAMPLING=NEAREST',
-        'OVERVIEW_RESAMPLING=NEAREST'
-    ]
+# Read 10 km processing grid and sort for deterministic partitioning across processors
+domain_data = gpd.read_file(region_geopackage, layer=domain_layer)
+grid_data = gpd.read_file(
+    region_geopackage,
+    layer=grid_layer,
+    columns=['grid_code'],
+    engine='pyogrio',
+    use_arrow=True
 )
 
-# Translate raster to cloud-optimized geotiff
-print('Converting to cloud-optimized geotiff...')
-start_time = time.time()
-cog_ds = gdal.Translate(surficial_output, surficial_intermediate, options=cog_options)
-cog_ds = None
+# Clip grid data to domain
+grid_data = gpd.clip(grid_data, domain_data)
+grid_list = sorted(grid_data['grid_code'].astype(str).unique().tolist())
+
+# Override grid list for test purposes (uncomment lines below)
+# target_grids = ['AK010H193V063', 'AK010H187V052', 'AK010H253V049', 'AK010H266V061', 'AK010H181V118', 'AK010H211V004', 'AK010H208V015', 'AK010H258V101']
+# grid_list = [code for code in grid_list if code in target_grids]
+
+# Partition 10 km blocks across processors
+grid_chunks = np.array_split(grid_list, processors)
+grid_list = grid_chunks[processor - 1].tolist()
+print(f'Processor {processor} of {processors} assigned {len(grid_list):,} grid(s).')
 end_timing(start_time)
 
-# Remove intermediate datasets
-if os.path.exists(surficial_intermediate):
-    os.remove(surficial_intermediate)
+#### RUN MODEL PREDICTION BY GRID
+####____________________________________________________
 
-# Upload post-processed raster to GCS
-start_time = time.time()
-print('Uploading cloud-optimized geotiff to Google Cloud...')
-upload_to_gcs(surficial_output, final_gcs_output, storage_client)
-end_timing(start_time)
+# Keep study area and required full-domain rasters open once across all 10 km blocks
+with ExitStack() as stack:
+    area_raster = stack.enter_context(rasterio.open(area_input))
+    external_rasters = {
+        band: stack.enter_context(rasterio.open(external_raster_paths[band]))
+        for band in required_external_bands
+    }
+    external_nodata = {
+        band: (src.nodatavals[0] if src.nodatavals else src.nodata)
+        for band, src in external_rasters.items()
+    }
+
+    # Run model prediction per 10 km block
+    for grid_count, grid in enumerate(grid_list, start=1):
+        # Define input and output files
+        covariate_input = os.path.join(covariate_folder, f'{grid}_10m_3338.tif')
+        output_name = f'water_regime_{grid}_10m_3338.tif'
+        regime_output = os.path.join(output_folder, output_name)
+
+        # Define GCS paths for the covariate input and predicted raster output
+        covariate_gcs_input = f'{gcs_covariate_base}/{grid}_10m_3338.tif'
+        final_gcs_output = f'{gcs_output_base}/{output_name}'
+
+        # Run prediction if output raster does not already exist in GCS
+        if not gcs_blob_exists(final_gcs_output, storage_client):
+            if not gcs_blob_exists(covariate_gcs_input, storage_client):
+                print(f'Covariate raster for {grid} does not exist; skipping.')
+                print('----------')
+                continue
+            print(f'Predicting {grid} ({grid_count} of {len(grid_list)})...')
+            iteration_start = time.time()
+
+            # Download tile raster, combine with full-domain bands per block, predict, and always clean up
+            try:
+                download_from_gcs(covariate_gcs_input, covariate_input, storage_client)
+                with rasterio.open(covariate_input) as covariate_raster:
+                    # Verify all required tile bands exist and resolve their 1-based band indices
+                    band_names = covariate_raster.descriptions
+                    missing_bands = [band for band in required_tile_bands if band not in band_names]
+                    if missing_bands:
+                        raise ValueError(f'\tError in {grid}: Raster missing required bands: {missing_bands}')
+                    tile_band_indices = [band_names.index(band) + 1 for band in required_tile_bands]
+
+                    # Prepare output profile aligned to the 10 km covariate tile
+                    output_profile = covariate_raster.profile.copy()
+                    output_profile.pop('interleave', None)
+                    output_profile.pop('predictor', None)
+                    output_profile.update({
+                        'driver': 'GTiff',
+                        'count': 1,
+                        'nodata': nodata_dst,
+                        'dtype': 'int8',
+                        'compress': 'lzw',
+                        'bigtiff': 'YES',
+                        'tiled': True,
+                        'blockxsize': 512,
+                        'blockysize': 512
+                    })
+
+                    # Predict multiclass water regime block-by-block
+                    with rasterio.open(regime_output, 'w', **output_profile) as dst:
+                        window_list = [window for _, window in dst.block_windows(1)]
+                        for window in window_list:
+                            rows, cols = window.height, window.width
+                            window_bounds = rasterio.windows.bounds(window, covariate_raster.transform)
+
+                            # Read study area mask aligned to the current tile block
+                            area_block = read_raster_block(
+                                area_raster, window_bounds, band_idx=1, fill_value=0
+                            )
+                            if area_block.shape != (rows, cols):
+                                raise ValueError(
+                                    f'Area block shape {area_block.shape} does not match '
+                                    f'tile window shape {(rows, cols)} in {grid}.'
+                                )
+
+                            # Skip reading covariates and predicting if block is entirely outside study area
+                            if not np.any(area_block == 1):
+                                dst.write(np.full((rows, cols), nodata_dst, dtype=np.int8), 1, window=window)
+                                continue
+
+                            # Pre-allocate feature matrix (pixels x model_features) and track valid pixels
+                            n_pixels = rows * cols
+                            X_block = np.empty((n_pixels, len(model_features)), dtype=np.float32)
+                            valid_mask = (area_block == 1).ravel()
+
+                            # Read required tile-staged covariate bands
+                            tile_ma = covariate_raster.read(
+                                indexes=tile_band_indices,
+                                window=window,
+                                masked=True
+                            )
+                            tile_vals = np.asarray(tile_ma.data, dtype=np.float32)
+                            tile_invalid = (
+                                np.ma.getmaskarray(tile_ma)
+                                | (tile_vals == nodata_src)
+                                | ~np.isfinite(tile_vals)
+                            )
+                            for k, col_idx in enumerate(tile_col_indices):
+                                X_block[:, col_idx] = tile_vals[k].ravel()
+                            valid_mask &= ~np.any(tile_invalid, axis=0).ravel()
+                            del tile_ma, tile_vals, tile_invalid
+
+                            # Read locally stored full-domain cover, ancillary, and soil bands into X_block
+                            for band, col_idx in ext_band_cols:
+                                ext_raw = read_raster_block(
+                                    external_rasters[band], window_bounds, band_idx=1
+                                )
+                                if ext_raw.shape != (rows, cols):
+                                    raise ValueError(
+                                        f'Band "{band}" block shape {ext_raw.shape} does not match '
+                                        f'tile window shape {(rows, cols)} in {grid}.'
+                                    )
+                                ext_vals = ext_raw.astype(np.float32, copy=False)
+                                ext_invalid = (ext_vals == nodata_src) | ~np.isfinite(ext_vals)
+                                ext_nd = external_nodata[band]
+                                if ext_nd is not None and np.isfinite(ext_nd):
+                                    ext_invalid |= (ext_raw == ext_nd)
+                                X_block[:, col_idx] = ext_vals.ravel()
+                                valid_mask &= ~ext_invalid.ravel()
+
+                            # Predict multiclass integer water regime only on valid in-domain pixels
+                            response_flat = np.full(n_pixels, nodata_dst, dtype=np.int8)
+                            if np.any(valid_mask):
+                                X_valid = X_block[valid_mask]
+                                del X_block
+                                if has_feature_names:
+                                    X_valid = pd.DataFrame(X_valid, columns=model_features)
+                                response_flat[valid_mask] = classifier.predict(X_valid).astype(np.int8)
+                            else:
+                                del X_block
+
+                            # Reshape and write predicted block
+                            dst.write(response_flat.reshape(rows, cols), 1, window=window)
+
+                # Upload predicted raster to GCS
+                upload_to_gcs(regime_output, final_gcs_output, storage_client)
+            finally:
+                if os.path.exists(covariate_input):
+                    os.remove(covariate_input)
+                if os.path.exists(regime_output):
+                    os.remove(regime_output)
+
+            end_timing(iteration_start)
+        else:
+            print(f'Prediction raster for {grid} ({grid_count} of {len(grid_list)}) already exists.')
+            print('----------')
+
+# Create and upload finished marker file
+print('Writing final output message...')
+finished_output = os.path.join(output_folder, f'{processor:02d}_Finished.txt')
+with open(finished_output, 'w') as file:
+    file.write('finished')
+final_gcs_output = f'{gcs_output_base}/{processor:02d}_Finished.txt'
+upload_to_gcs(finished_output, final_gcs_output, storage_client)
+os.remove(finished_output)
+print('Processing finished.')
