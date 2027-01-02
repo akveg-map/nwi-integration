@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # Compile predicted water regime
 # Author: Timm Nawrocki
-# Last Updated: 2026-12-30
+# Last Updated: 2026-12-31
 # Usage: Must be executed in a Python 3.12+ installation.
 # Description: "Compile predicted water regime" merges all of the predicted and post-processed water regime tiles into a full water regime raster the AKVEG Alaska domain.
 # ---------------------------------------------------------------------------
@@ -18,9 +18,7 @@ os.environ['GDAL_MAX_DATASET_POOL_SIZE'] = '450'
 # Import packages
 import glob
 import time
-import collections
 import dbf
-import numpy as np
 import rasterio
 from osgeo import gdal
 from google.cloud import storage
@@ -126,15 +124,14 @@ if not os.path.exists(vrt_intermediate):
         # Download raster tile
         download_from_gcs(raster_uri, raster_file, storage_client)
         # Check and update nodata value if it does not match the specified nodata value
-        with rasterio.open(raster_file, 'r+') as src:
+        with rasterio.open(raster_file) as src:
             current_nodata = src.nodata
-            if current_nodata != nodata_value:
+        if current_nodata != nodata_value:
+            with rasterio.open(raster_file, 'r+') as src:
                 if current_nodata is not None:
-                    # Read the pixel array and replace erroneous nodata values
                     data = src.read(1)
-                    data = np.where(data == current_nodata, nodata_value, data)
+                    data[data == current_nodata] = nodata_value
                     src.write(data, 1)
-                # Update the file's internal metadata
                 src.nodata = nodata_value
         # Increase count
         tile_count += 1
@@ -196,41 +193,44 @@ if not os.path.exists(regime_output):
 #### BUILD RASTER ATTRIBUTE TABLE
 ####____________________________________________________
 
-# Specify attribute table file path
+# Specify attribute table and codepage file paths
 regime_attribute = regime_output + '.vat.dbf'
+cpg_output = regime_output + '.vat.cpg'
 
 # Create attribute table if it does not already exist
 if not os.path.exists(regime_attribute):
-    # Define new collection counter
-    value_counts = collections.Counter()
-
-    # Read raster blocks to build attribute values and counts
+    # Compute value histogram
     print('Building value histogram...')
     start_time = time.time()
-    with rasterio.open(regime_output) as regime_raster:
-        window_list = [window for _, window in regime_raster.block_windows(1)]
-        total_windows = len(window_list)
-        count = 1
-        progress = 0
+    hist_ds = gdal.Open(regime_output, gdal.GA_ReadOnly)
+    regime_band = hist_ds.GetRasterBand(1)
+    hist = regime_band.GetHistogram(
+        min=-128.5,
+        max=127.5,
+        buckets=256,
+        include_out_of_range=False,
+        approx_ok=False,
+        callback=gdal.TermProgress_nocb
+    )
+    regime_band = None
+    hist_ds = None
 
-        for window in window_list:
-            input_block = regime_raster.read(1, window=window, masked=True)
-            input_data = input_block.compressed()
-            if input_data.size > 0:
-                vals, cnts = np.unique(input_data, return_counts=True)
-                for v, c in zip(vals, cnts):
-                    value_counts[int(v)] += int(c)
-            count, progress = raster_block_progress(100, total_windows, count, progress)
+    # Map histogram bins to counts, excluding nodata and zero-count values
+    value_counts = {
+        val: int(cnt)
+        for val, cnt in zip(range(-128, 128), hist)
+        if cnt > 0 and val != nodata_value
+    }
 
     # Raise error for empty output
     if not value_counts:
         raise RuntimeError('Raster contains no valid data.')
 
-    # Convert counter to sorted list
+    # Convert dictionary keys to sorted list
     print('Building raster attribute table...')
     unique_values = sorted(value_counts.keys())
 
-    # Define DBF table fields ('L' = Boolean/Logical)
+    # Define DBF table fields (TIDAL stored as 0/1 integer for ArcGIS Pro compatibility)
     attribute_table = dbf.Table(
         regime_attribute,
         'VALUE N(10,0); COUNT N(15,0); WTR_RGM C(10); TIDAL L; DESCRIPT C(254)',
@@ -253,14 +253,13 @@ if not os.path.exists(regime_attribute):
             int(value),
             int(pixel_count),
             regime,
-            tidal,
+            int(tidal),
             description
         ))
     attribute_table.close()
     end_timing(start_time)
 
     # Create a .cpg file to guarantee ArcGIS Pro reads the encoding correctly
-    cpg_output = regime_output + '.vat.cpg'
     with open(cpg_output, 'w') as cpg_file:
         cpg_file.write('UTF-8')
 
@@ -289,10 +288,10 @@ if os.path.exists(colormap_output):
 
 # Read valid raster values from the attribute table
 valid_values = set()
-attribute_read = dbf.Table(regime_attribute)
+attribute_read = dbf.Table(regime_attribute, codepage='utf8')
 attribute_read.open(mode=dbf.READ_ONLY)
 for record in attribute_read:
-    valid_values.add(int(record.VALUE))
+    valid_values.add(int(record.value))
 attribute_read.close()
 
 # Write colormap from color_dictionary for values present in the raster

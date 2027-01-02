@@ -128,7 +128,7 @@ color_dictionary = {
     19: '4C0073'
 }
 
-# Define AKVEG non-wetland types
+# Define AKVEG non-wet types
 mesic_types = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
     11, 12, 13, 14, 15, 16,
@@ -142,7 +142,7 @@ mesic_types = [
     281, 282, 283, 284, 291, 292, 293, 294, 997
 ]
 
-# Define AKVEG wetland types
+# Define AKVEG wet types
 wet_types = [
     31, 32, 33, 34, 43, 44,
     73, 74, 75, 76, 81, 82, 83,

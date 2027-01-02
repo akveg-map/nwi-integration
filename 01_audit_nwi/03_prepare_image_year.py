@@ -13,6 +13,7 @@ nodata_value = -32768
 # Import packages
 import os
 import time
+import dbf
 from osgeo import gdal
 from google.cloud import storage
 from akutils import *
@@ -125,3 +126,76 @@ print('Uploading cloud-optimized geotiff to Google Cloud...')
 start_time = time.time()
 upload_to_gcs(year_output, final_gcs_output, storage_client)
 end_timing(start_time)
+
+#### BUILD RASTER ATTRIBUTE TABLE
+####____________________________________________________
+
+# Specify attribute table and codepage file paths
+year_attribute = year_output + '.vat.dbf'
+cpg_output = year_output + '.vat.cpg'
+
+# Create attribute table if it does not already exist
+if not os.path.exists(year_attribute):
+    # Compute value histogram across the full Int16 range
+    print('Building value histogram...')
+    start_time = time.time()
+    hist_ds = gdal.Open(year_output, gdal.GA_ReadOnly)
+    year_band = hist_ds.GetRasterBand(1)
+    hist = year_band.GetHistogram(
+        min=-32768.5,
+        max=32767.5,
+        buckets=65536,
+        include_out_of_range=False,
+        approx_ok=False,
+        callback=gdal.TermProgress_nocb
+    )
+    year_band = None
+    hist_ds = None
+
+    # Map Int16 histogram bins (-32768..32767) to counts, excluding nodata and zero-count values
+    value_counts = {
+        val: int(cnt)
+        for val, cnt in zip(range(-32768, 32768), hist)
+        if cnt > 0 and val != nodata_value
+    }
+
+    # Raise error for empty output
+    if not value_counts:
+        raise RuntimeError('Raster contains no valid data.')
+
+    # Convert dictionary keys to sorted list
+    print('Building raster attribute table...')
+    unique_values = sorted(value_counts.keys())
+
+    # Define DBF table fields
+    attribute_table = dbf.Table(
+        year_attribute,
+        'VALUE N(10,0); COUNT N(15,0)',
+        codepage='utf8'
+    )
+
+    # Write attribute table
+    attribute_table.open(mode=dbf.READ_WRITE)
+    for value in unique_values:
+        pixel_count = value_counts[value]
+
+        # Append the row matching the DBF field definition sequence
+        attribute_table.append((
+            int(value),
+            int(pixel_count)
+        ))
+    attribute_table.close()
+    end_timing(start_time)
+
+    # Create a .cpg file to guarantee ArcGIS Pro reads the encoding correctly
+    with open(cpg_output, 'w') as cpg_file:
+        cpg_file.write('UTF-8')
+
+    # Upload attribute table and cpg to GCS
+    print('Uploading attribute table and cpg to Google Cloud...')
+    start_time = time.time()
+    attribute_gcs_output = f'{gcs_base}/source_data/{os.path.basename(year_attribute)}'
+    upload_to_gcs(year_attribute, attribute_gcs_output, storage_client)
+    cpg_gcs_output = f'{gcs_base}/source_data/{os.path.basename(cpg_output)}'
+    upload_to_gcs(cpg_output, cpg_gcs_output, storage_client)
+    end_timing(start_time)
